@@ -80,7 +80,7 @@ cargo run -p rutis-bridge --features websocket --example smoke -- \
 
 ## 进入 1.0 RC 的条件
 
-以已发布的 0.25.0 为基线。0.25.1 交付限时装载等待修复，0.26.0 交付 Swift/Kotlin 双端显式启用的纯服务互调。在[版本路线图](https://github.com/arcships/rutis/issues/694)分别记录候选提交、正式产物和下游验证提交。
+以已发布的 0.25.0 为基线。0.25.1 计划修复 Rust 宿主限时等待装载时的死锁，以及 0.25.0 两个移动 App 连接后都在等待安装插件的问题。Swift 和 Kotlin 两端显式启用 `servicesOnly` 即可互调。补丁发布后，用正式 SDK 复验移动端。在[版本路线图](https://github.com/arcships/rutis/issues/694)分别记录候选提交、正式产物和下游验证提交。
 
 | 兼容面 | RC 决策需要的证据 |
 | --- | --- |

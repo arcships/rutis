@@ -80,7 +80,7 @@ The nightly stress workflow also runs two soak tests (repeated link disconnect/r
 
 ## Entry criteria for a 1.0 release candidate
 
-Use 0.25.0 as the published baseline. Ship the loader wait fix in 0.25.1 and the explicit Swift/Kotlin app-to-app service mode in 0.26.0. Record the candidate commit, the published artifacts and the downstream revisions separately in the [release roadmap](https://github.com/arcships/rutis/issues/694).
+Use 0.25.0 as the published baseline. The 0.25.1 patch targets the Rust host wait fix and the 0.25.0 mobile issue that leaves two connected apps waiting to install their plugins. Swift and Kotlin apps opt into service calls on both ends with `servicesOnly`. Once the patch ships, repeat the mobile acceptance run with its published SDKs. Record the candidate commit, the published artifacts and the downstream revisions separately in the [release roadmap](https://github.com/arcships/rutis/issues/694).
 
 | Compatibility surface | Evidence to attach to the RC decision |
 | --- | --- |
