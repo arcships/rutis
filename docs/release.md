@@ -78,6 +78,24 @@ cargo run -p rutis-bridge --features websocket --example smoke -- \
 
 每晚的 stress 工作流还跑两个浸泡测试（link 反复断开重连、进程反复拉起结束），检查文件描述符、线程数不增长、进程都被回收。
 
+## 进入 1.0 RC 的条件
+
+以已发布的 0.25.0 为基线。0.25.1 交付限时装载等待修复，0.26.0 交付 Swift/Kotlin 双端显式启用的纯服务互调。在[版本路线图](https://github.com/arcships/rutis/issues/694)分别记录候选提交、正式产物和下游验证提交。
+
+| 兼容面 | RC 决策需要的证据 |
+| --- | --- |
+| 插件 API 3 | 用候选运行时装载上一版 SDK 的插件，验证公开导入名、服务调用、事件分发和卸载。不兼容的改动要提高插件 API 版本并提供迁移说明。 |
+| 会话协议 5 | 双向运行现有跨版本用例。兼容的对端协商可选能力；协议不兼容时，错误指出需要升级的一端。 |
+| 配置 format 1 | 读取已归档的配置样本并核对拒绝信息。改变原有字段含义时，提高 format 并给出迁移示例。 |
+| Rust 嵌入和移动 SDK | 对比公开 API 快照，编译现有调用方。分别验证默认带事件的宿主路径，以及两个 App 显式启用的纯服务路径。发布说明列出两端最低版本。 |
+| Rust dylib | 记录宿主 SDK 标识、目标平台和编译器工具链。插件使用匹配的 SDK bundle 构建；SDK 标识变化时重新构建。 |
+
+需要替换公开 API 时，写明旧用法、替代用法和首次提供替代用法的版本。弃用期间验证两种写法，记录计划移除版本，并在移除前发布迁移说明。
+
+下游证据应包含 Dim 从干净环境升级锁文件后的 Rust 宿主、生成类型和真实插件。移动端用同一 SDK 提交先跑 Kotlin/JVM 与 Swift/macOS，再跑 Android Emulator 与 iOS Simulator，正式 tag 或包可用后复验。记录实际走通的 Kotlin 安装方式。走 Maven 发布时，用干净 Android 工程从 Central 解析 SDK、KSP 和测试库；现有 Gradle composite build 从 tag 引入源码。[Dim 升级](https://github.com/arcships/dim/pull/2392) · [RCP 验收](https://github.com/arcships/rutis-network/issues/44)
+
+在 [RC 跟踪](https://github.com/arcships/rutis/issues/1475)中记录五种角色从发布包试用的结果、剩余兼容例外，以及维护者是否进入 RC 的决定。
+
 ## 0.25.0
 
 0.25 保持 0.23 的会话协议 5、插件 API 3 和 `rutis.json` 的 `format` 1。新增移动 SDK 的 custom-link 公开入口、`sessions.open` 的 `maxMessage`，以及可选的单行卸载预算、事件 mode 目录、托管 timer 和更完整的动态等待诊断；默认行为不变。所有包均为 0.25.0；见[发布说明](releases/0.25.0.md)与[迁移到 0.25](migration-0.25.md)。

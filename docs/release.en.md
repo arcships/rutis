@@ -78,6 +78,24 @@ The heartbeat timeout and recovery after an outage are not visible with this com
 
 The nightly stress workflow also runs two soak tests (repeated link disconnect/reconnect and repeated process start/exit) and checks that file descriptor and thread counts do not grow and all processes are reaped.
 
+## Entry criteria for a 1.0 release candidate
+
+Use 0.25.0 as the published baseline. Ship the loader wait fix in 0.25.1 and the explicit Swift/Kotlin app-to-app service mode in 0.26.0. Record the candidate commit, the published artifacts and the downstream revisions separately in the [release roadmap](https://github.com/arcships/rutis/issues/694).
+
+| Compatibility surface | Evidence to attach to the RC decision |
+| --- | --- |
+| Plugin API 3 | Load a previous SDK’s plugin under the candidate runtime. Check public SDK imports, service calls, event dispatch and unload. An incompatible change needs a plugin API revision and migration instructions. |
+| Session protocol 5 | Run the existing cross-version cases in both directions. A compatible peer negotiates optional capabilities. A protocol mismatch identifies the side to upgrade. |
+| Configuration format 1 | Read the archived fixtures, including refusals. A meaning change requires a format revision and a migration example. |
+| Rust embedding and mobile SDKs | Compare public API snapshots and compile existing callers. Exercise the default event-host path and opt two apps into services-only mode for the new path. Publish the minimum versions for both ends. |
+| Rust dylibs | Record the host’s SDK identity, target and toolchain. Build the plugin with the matching SDK bundle. An SDK identity change requires a rebuild. |
+
+For a public API that needs replacement, document the old call, its replacement and the first release providing it. Test both during the deprecation period. Record the intended removal release and publish a migration before removal.
+
+Attach a clean lockfile upgrade from Dim with its Rust host, generated types and real plugins. For mobile, attach Kotlin/JVM and Swift/macOS results, then Android Emulator and iOS Simulator results from the same SDK revision. Repeat from the published tag or packages. Record the Kotlin installation path actually exercised. A Maven release needs a clean Android consumer resolving the SDK, KSP and test library from Central. The existing Gradle composite build consumes the tagged source. [Dim upgrade](https://github.com/arcships/dim/pull/2392) · [RCP acceptance](https://github.com/arcships/rutis-network/issues/44)
+
+Record the five-role published-package trial, remaining compatibility exceptions and the maintainer decision in the [RC tracker](https://github.com/arcships/rutis/issues/1475).
+
 ## 0.25.0
 
 0.25 keeps session protocol 5, plugin API 3 and `rutis.json` `format` 1 from 0.23. It adds the mobile SDKs' custom-link public entry, `sessions.open`'s `maxMessage`, and optional per-row unload budgets, an event mode catalog, managed timers and fuller dynamic wait diagnostics; default behavior is unchanged. Every package is 0.25.0; see the [release notes](releases/0.25.0.en.md) and [migrating to 0.25](migration-0.25.en.md).
