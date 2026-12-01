@@ -6,12 +6,14 @@ iOS、iPadOS 或 macOS 应用可以把它自己和所在设备的能力（健康
 
 插件与 Mac 上的 [Swift 插件](swift-plugin.md) 完全相同：同一个插件定义既可以 `serve` 成二进制，也可以交给应用托管。本文只写不同的部分：把 SDK 加进应用、配置、开始与停止、rutis 一侧、权限、网络。
 
+从 0.25.1 起，两个 App 都给 `RutisApp` 传入 `servicesOnly: true`，即可直连或通过中继互调服务。默认模式连接提供事件的宿主。连接状态和模式不匹配诊断见[自定义链路指南](custom-link.md)。
+
 ## 1. 加入 SDK
 
-在 Xcode 里：File → Add Package Dependencies…，填 `https://github.com/arcships/rutis`，从 `0.25.0` 起，把库 `Rutis` 加到应用的 target。在包里：
+在 Xcode 里：File → Add Package Dependencies…，填 `https://github.com/arcships/rutis`，从 `0.25.1` 起，把库 `Rutis` 加到应用的 target。在包里：
 
 ```swift
-.package(url: "https://github.com/arcships/rutis", from: "0.25.0"),
+.package(url: "https://github.com/arcships/rutis", from: "0.25.1"),
 // target 里：
 .product(name: "Rutis", package: "rutis"),
 ```
@@ -147,7 +149,7 @@ await rutis.stop()        // 撤回服务，全部插件逆序清理，然后断
 | `token` | 接入点的共享 token。放在钥匙串里，不要写在应用代码里 |
 | `peer` | 可选：接受的 rutis 的 `id`；对端是别的 id 时拒绝 |
 | `trust` | 可选：在系统根证书之外额外信任的 CA 证书（`SecCertificate`），用于自己的 CA 签发的证书 |
-| `shutdownTimeout` | 连接结束后插件清理最多可用的秒数（10） |
+| `shutdownTimeout` | 会话停止时所有插件清理共用的秒数（10）。到期时 App 卸下剩余行，发出取消监听任务和派生任务的请求，跳过尚未开始的 effect。取消回调、对象析构和已开始的 effect 都可以在 `stop()` 返回后完成。 |
 | `log` | 连接与插件的状态行写到哪里（默认 stderr；例如 `{ logger.info("\($0)") }`） |
 
 - `start()` 开始拨出后即返回；重试修不好的（不合法的 id 或地址）直接抛出。此后它自己保持连接：连不上或断开时重试（从 0.5 秒起翻倍，最长 30 秒）；token 被拒每 30 秒重试。已经开始时再调用 `start()` 什么也不做。
@@ -274,6 +276,8 @@ rutis 能访问到的设备（实验室里地址固定的 Mac 或 iPad）也可�
 let rutis = RutisApp(plugins: [health, device], configs: ["device": DeviceConfig(installation: "lab-ipad")], listen: "wss://0.0.0.0:7443/rutis",
                      id: "lab-ipad", token: token, certificate: identity)   // 一个 SecIdentity
 ```
+
+若 App 或外部进程要把临时地址交给对端，等待这次绑定的日志。例如，分配到 41000 端口时回调收到 `rutis: listening on ws://127.0.0.1:41000/rutis`。此时即可把 URL 交给拨入方。
 
 `certificate` 是 TLS 身份（用 `SecPKCS12Import` 从 PKCS#12 文件得到，或取自钥匙串）；`ws://` 只限回环。端口写 `0` 表示取一个空闲端口：`log` 的 `rutis: listening on …` 一行给出是哪个，之后的每次开始都再绑定这个端口，地址保持不变。一次一个连接，新连接接管；没有 rutis 连着时 `state` 是 `.connecting`，连接上的 rutis 问候之后才是 `.connected`（10 秒内没有问候就关闭这个连接）。连接须在 10 秒内发来升级请求，同时升级的连接至多 32 个。监听器之后失败时（网络断了）按退避重新绑定（`rutis: listening failed (…); listening again in 1s`），已连着的 rutis 不受影响。rutis 一侧用一行 `rutis-host/dial` 连接它，应用连上后同样自己装上插件，它们注册为 `lab-ipad:health` 等：
 

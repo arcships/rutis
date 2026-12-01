@@ -6,12 +6,14 @@ An iOS, iPadOS or macOS app can offer what it and its device can do (health data
 
 The plugins are the same as [Swift plugins](swift-plugin.en.md) for Mac binaries: the same definition can be served as a binary or hosted by an app. This guide covers what differs: adding the SDK to an app, configuration, starting and stopping, the rutis side, permissions, and the network.
 
+From 0.25.1, pass `servicesOnly: true` to `RutisApp` on both apps to call services directly or through a relay. The default connects to a host providing events. See the [custom link guide](custom-link.en.md) for connection state and mode mismatch diagnostics.
+
 ## 1. Add the SDK
 
-In Xcode: File → Add Package Dependencies…, `https://github.com/arcships/rutis`, from `0.25.0`, and add the library `Rutis` to the app target. In a package:
+In Xcode: File → Add Package Dependencies…, `https://github.com/arcships/rutis`, from `0.25.1`, and add the library `Rutis` to the app target. In a package:
 
 ```swift
-.package(url: "https://github.com/arcships/rutis", from: "0.25.0"),
+.package(url: "https://github.com/arcships/rutis", from: "0.25.1"),
 // in the target:
 .product(name: "Rutis", package: "rutis"),
 ```
@@ -147,7 +149,7 @@ await rutis.stop()        // withdraws the services, every plugin cleans up, lat
 | `token` | The shared token of the access point. Keep it in the Keychain, not in the app's code |
 | `peer` | Optional: the `id` of the rutis to accept; another one is refused |
 | `trust` | Optional: CA certificates (`SecCertificate`) trusted besides the system's, for a certificate of your own CA |
-| `shutdownTimeout` | How long the plugins' cleanups may take once the connection ends, in seconds (10) |
+| `shutdownTimeout` | Seconds shared by all plugin cleanups on session shutdown (10). At expiry, the App retires the remaining rows, requests cancellation of their listeners and spawned tasks, and skips effects that have yet to start. Cancellation handlers, object destructors and effects already running may finish after `stop()` returns. |
 | `log` | Where the connection's and the plugins' lines go (stderr by default; for example `{ logger.info("\($0)") }`) |
 
 - `start()` returns once dialing has started; what retrying cannot fix (an invalid id or address) it throws. From then on it stays connected by itself: a connection that fails or drops is tried again (from 0.5 s, doubling up to 30 s); a refused token every 30 s. Calling `start()` when started does nothing.
@@ -274,6 +276,8 @@ A device with an address rutis can reach (a Mac or an iPad on a fixed address in
 let rutis = RutisApp(plugins: [health, device], configs: ["device": DeviceConfig(installation: "lab-ipad")], listen: "wss://0.0.0.0:7443/rutis",
                      id: "lab-ipad", token: token, certificate: identity)   // a SecIdentity
 ```
+
+When the app or an external process hands a temporary address to its peer, wait for the bind log. For example, when assigned port 41000 the callback receives `rutis: listening on ws://127.0.0.1:41000/rutis`. Pass the URL to the dialing peer then.
 
 `certificate` is the TLS identity (from a PKCS#12 file with `SecPKCS12Import`, or the Keychain); `ws://` is allowed on loopback only. Port `0` asks for a free port: the `log` line `rutis: listening on …` says which, and later starts bind that port again, so the address stays the same. One connection at a time, a newer one taking over; `state` is `.connecting` while no rutis is connected, and `.connected` once a connection's rutis greeted (within 10 s, or the connection is closed). A connection must present its upgrade request within 10 s, and at most 32 upgrade at once. If the listener fails later (the network went away), it is bound again with backoff (`rutis: listening failed (…); listening again in 1s`), a connected rutis staying connected. On the rutis side, one `rutis-host/dial` row links to it; once connected the app installs its plugins as well, registered as `lab-ipad:health` and so on:
 

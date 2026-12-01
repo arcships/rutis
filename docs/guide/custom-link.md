@@ -21,6 +21,10 @@
 - **`RutisApp`** 仍然负责插件装载、卸载、服务公告和事件；它不接收 token、证书或身份。
 - **session** 是 SDK 在通道上建的会话；每次连接都是新 session，不沿用上一条的插件实例或引用。
 
+### 两个 App 之间调用服务
+
+两个 App 直连或经中继互调时，在**两端**的 `RutisApp` 构造器中传入 `servicesOnly: true`（Swift）或 `servicesOnly = true`（Kotlin）。`link`、`connect` 和 `listen` 都支持这个选项。握手完成后，各端按所需服务是否就绪安装提供者和消费者。`connected` 表示会话已建立，缺少的服务名称见设备日志。使用事件的插件通过默认配置连接宿主。[示例与诊断原文](../design-mobile-app-services-2026-11-30.md)
+
 ## 2. 最小示例
 
 ### Swift
@@ -143,3 +147,5 @@ SDK 内部的接收队列有界（64 条）；`send` 的适配器同一时刻只
 - Kotlin 应用指南：[kotlin-app.md](kotlin-app.md)
 - 会话协议：[protocol-session.md](../protocol-session.md)
 - 0.25 发布说明：[0.25.0](../releases/0.25.0.md)
+
+- 双 App 纯服务互调见 [0.25.1 发布说明](../releases/0.25.1.md)

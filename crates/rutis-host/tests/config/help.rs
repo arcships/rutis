@@ -57,7 +57,7 @@ usage:
                                               RUTIS_SHUTDOWN_TIMEOUT)
     run and dev: --prefix-output, --no-prefix-output
                                               start each line a plugin writes with its
-                                              row's name ([weather]); on in dev, off in run
+                                              row or runtime name; on in dev, off in run
     run: --watch-config                       read rutis.json again when it changes
                                               (SIGUSR1 does too, on Unix)
 "

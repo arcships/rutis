@@ -6,6 +6,6 @@ import plugin from '../src/index.ts'
 // (`rutis-host test`), call its service, unload.
 test('greets with the configured greeting', async () => {
   const t = await load(plugin, { config: { greeting: 'Hi' } })
-  expect(await t.service('greeter').hello('Ada')).toBe('Hi, Ada!')
+  expect(await t.service('{{name}}').hello('Ada')).toBe('Hi, Ada!')
   await t.unload()
 })

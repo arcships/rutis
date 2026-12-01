@@ -32,6 +32,12 @@ binary="target/release/rutis-host$exe"
 # npm: the platform package is made from the binary, like release.yml does.
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
+if [[ "$platform" != win32-* ]]; then
+  mkdir "$stage/bin"
+  cp "$binary" "$stage/bin/rutis-host"
+  sh node/rutis-host/scripts/build-signal-group.sh "$stage/bin/npm-signal-group.node"
+  binary="$stage/bin/rutis-host"
+fi
 node node/rutis-host/scripts/platform-package.mjs "${platform%-*}" "${platform##*-}" "$binary" "$stage/platform" >/dev/null
 (cd "$stage/platform" && npm pack --silent --pack-destination "$out/npm" >/dev/null)
 for package in node/rutis node/rutis-runtime bun/rutis-bun node/rutis-host; do

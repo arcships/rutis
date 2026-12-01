@@ -13,6 +13,8 @@ Except for `rutis-cli` (`cli-v*`, `release-cli.yml`), these packages share a ver
 | Maven Central | `io.github.arcships:rutis` (Kotlin Multiplatform: jvm, android), `io.github.arcships:rutis-ksp`, `io.github.arcships:rutis-testing` (skipped without credentials, see below) |
 | GitHub Release | `rutis-host` binaries |
 
+The [RC API decisions](design-rc-api-2026-12-01.en.md) list the five supported Rust host launchers and the Kotlin interfaces used by plugins, generated adapters and the testing SDK. Verify old source and compiled consumers against the candidate.
+
 ## Steps
 
 1. Update versions in the Cargo.toml of every crate listed in `crates` in `scripts/train.mjs` (including the dependency versions between them and from other workspace crates); `node/rutis`, `node/rutis-runtime`, `bun/rutis-bun`, and `node/rutis-host` package.json files (including the runtime and platform package versions used by `@arcships/rutis-host`); `python/rutis/pyproject.toml` and `IMPLEMENTATION` in `python/rutis/rutis/peer.py`; `Version` in `go/rutis/internal/runtime/version.go`; `version` in `kotlin/rutis/gradle.properties` and `VERSION` in `kotlin/rutis/rutis/src/shared/kotlin/arcships/rutis/advanced/Versions.kt` (the Kotlin SDK, published to Maven Central); `sdkVersion` in `swift/rutis/Sources/Rutis/Version.swift` (the Swift SDK, published by the root `vX.Y.Z` tag); and the `rutis` range in `crates/rutis-host/pyproject.toml`. `node scripts/train.mjs` checks that they match, and CI runs it too. The versions written in the guides (`README.md`, `README.zh-CN.md`, and `rust-host`, `cordis`, `typescript-plugin`, `python-plugin`, `README` and others under `docs/guide/`; search for the previous version) change in this PR too, in both languages. The lower bound Python plugins write for `rutis` does not (`rutis>=0.17` in `python-plugin` and `plugin-api`, #672): it is raised only when the plugin API changes; the templates of `rutis-host new` write the version of the rutis-host that makes the project, with nothing to edit by hand. In the same PR, save this version's persisted samples (`tests/fixtures/persisted/`; see [Persisted samples](#persisted-samples) below), write the release notes `docs/releases/X.Y.Z.md` and `.en.md`, and add this version's row under the header of [CHANGELOG.md](../CHANGELOG.md) and [CHANGELOG.zh-CN.md](../CHANGELOG.zh-CN.md) (version, date, one sentence on what changed, links to both notes).
@@ -80,7 +82,7 @@ The nightly stress workflow also runs two soak tests (repeated link disconnect/r
 
 ## Entry criteria for a 1.0 release candidate
 
-Use 0.25.0 as the published baseline. The 0.25.1 patch targets the Rust host wait fix and the 0.25.0 mobile issue that leaves two connected apps waiting to install their plugins. Swift and Kotlin apps opt into service calls on both ends with `servicesOnly`. Once the patch ships, repeat the mobile acceptance run with its published SDKs. Record the candidate commit, the published artifacts and the downstream revisions separately in the [release roadmap](https://github.com/arcships/rutis/issues/694).
+The published baseline is `v0.25.1` (`83e1a9b4`). The tagged SDKs passed all six desktop and all six simulator cases for direct and relayed service calls with both apps opting into `servicesOnly`, including the Go comparisons. Kotlin used a Gradle composite build from that tag. The Maven Central upload was skipped because its credentials were missing. [Release](https://github.com/arcships/rutis/releases/tag/v0.25.1) · [Mobile acceptance](https://github.com/arcships/rutis/issues/1474#issuecomment-7289053516)
 
 | Compatibility surface | Evidence to attach to the RC decision |
 | --- | --- |
@@ -90,11 +92,17 @@ Use 0.25.0 as the published baseline. The 0.25.1 patch targets the Rust host wai
 | Rust embedding and mobile SDKs | Compare public API snapshots and compile existing callers. Exercise the default event-host path and opt two apps into services-only mode for the new path. Publish the minimum versions for both ends. |
 | Rust dylibs | Record the host’s SDK identity, target and toolchain. Build the plugin with the matching SDK bundle. An SDK identity change requires a rebuild. |
 
+Keep the 0.25.1 caller sources fixed and compile and run them with only their rutis dependencies upgraded. Cover a TypeScript plugin consuming generated service types, Rust host launchers and `view.running(limit)`, and Swift/Kotlin apps using the default host mode or explicitly enabling `servicesOnly` at both ends. Preserve the arguments and calls in each baseline and add separate fixtures for later versions.
+
 For a public API that needs replacement, document the old call, its replacement and the first release providing it. Test both during the deprecation period. Record the intended removal release and publish a migration before removal.
 
 Attach a clean lockfile upgrade from Dim with its Rust host, generated types and real plugins. For mobile, attach Kotlin/JVM and Swift/macOS results, then Android Emulator and iOS Simulator results from the same SDK revision. Repeat from the published tag or packages. Record the Kotlin installation path actually exercised. A Maven release needs a clean Android consumer resolving the SDK, KSP and test library from Central. The existing Gradle composite build consumes the tagged source. [Dim upgrade](https://github.com/arcships/dim/pull/2392) · [RCP acceptance](https://github.com/arcships/rutis-network/issues/44)
 
 Record the five-role published-package trial, remaining compatibility exceptions and the maintainer decision in the [RC tracker](https://github.com/arcships/rutis/issues/1475).
+
+## 0.25.1
+
+Install and validate the 0.25.1 packages together. The persisted samples match 0.25.0. Plugin API 3, session protocol 5 and configuration format 1 continue to apply. [Release notes](releases/0.25.1.en.md)
 
 ## 0.25.0
 

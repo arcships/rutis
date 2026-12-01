@@ -151,6 +151,8 @@ var Plugin = rutis.Define(rutis.Plugin[Config]{
 
 手写 Schema、用 `default` 给默认值、分清「没写」和「写了空值」，见 [插件 API：配置](plugin-api.md#配置)。
 
+Go 的 `json` 标签指定属性名，省略 `omitempty` 也不会让它成为必填字段。要声明必填项或对外公开默认值，在 `Plugin.Schema` 中写 JSON Schema 的 `required` 或 `default`。写在 `Apply` 里的回退值只在启动插件时生效。
+
 ## 5. 发出和监听事件
 
 每次打招呼，`greeter` 发出事件 `greeter/greeted`，带上名字；它自己也监听这个事件，记下打过几次招呼，由新方法 `count` 返回。`plugin.go` 换成：
@@ -187,7 +189,7 @@ func (g *Greeter) Hello(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := g.plugin.Emit(ctx, "greeter/greeted", name); err != nil {
+	if err := g.plugin.Parallel(ctx, "greeter/greeted", name); err != nil {
 		return "", err
 	}
 	return word + ", " + name + "!", nil
@@ -219,6 +221,7 @@ var Plugin = rutis.Define(rutis.Plugin[Config]{
 })
 ```
 
+- `ctx.Parallel(ctx, 名字, 参数...)` 等所有监听器完成，`Hello` 才返回。此时测试可以读取计数。
 - `ctx.Emit(ctx, 名字, 参数...)` 发出事件，立即返回，不等监听器；返回的 `error` 只表示事件被拒绝。第一个参数是调用方给的 `ctx`。
 - `ctx.On(名字, 监听器)` 监听事件。一个宿主里所有语言、所有进程的监听器都在同一条事件总线上：别的插件、别的语言写的插件也收得到 `greeter/greeted`。监听器在插件卸载时自动撤下。
 
@@ -290,7 +293,7 @@ go test ./...
 - `loaded.Service("greeter")` 取插件提供的服务，`Call(ctx, 方法, &结果, 参数...)` 调用它。
 - `loaded.On` 监听插件发出的事件；监听的是测试自己的插件，在宿主的总线上。
 - `loaded.Unload()` 卸载插件；测试结束时这一行也会卸掉。
-- 宿主对这一行做它对每一行都做的检查：配置合 Schema（`TryLoad` 交回它的那一行，`weather: config: city is required`），`Inject` 里的服务都在。
+- 宿主按插件的 Schema 校验这一行的配置，并等待 `Inject` 中声明的服务。本例等待 `translate`。
 - 插件没起来时，`loaded.Service(name)` 让测试以这一行的状态行失败，和 `dev` 说的一样：`rutistest: greeter: waiting for translate (nothing provides it yet)`；`loaded.Waiting()` 交回同一行，跑起来之后是 `""`。服务的一次调用不返回时，测试工具给它 30 秒（`ctx` 自己有时限时用它的），到时那个错误是 `*rutistest.Error`，`Code` 是 `timeout`。
 
 宿主给的服务类型（`rutis-host types`）只有 TypeScript 与 Python 两种；Go 插件照宿主文档里的方法写函数字段的结构体。测试工具的其余接口见 [插件 API：Go 的测试工具](plugin-api.md#go-的测试工具)。
@@ -483,6 +486,8 @@ rutis-host dev: services: greeter (greeter), rutis/loader (host), rutis/sessions
 - 回环地址上也要 token：两边都没设时 `fakes: disconnected (auth-rejected: 127.0.0.1: upgrade refused with 401 Unauthorized: credentials required); retrying in 30s`。
 - `dev` 看项目里所有的 `.go` 文件：改了 `dev/fake-translate` 也重新构建 `greeter`，但不会重启假服务。改了假服务，在它的终端里 Ctrl-C，再运行一次。
 - `go build ./...`、`go test ./...` 也编译 `dev/fake-translate`；模板里发布的工作流只构建 `./cmd/greeter`，发布的二进制里没有假服务。
+
+要检查二进制，在 `runtimes.go` 下指定它，再运行 `rutis-host check rutis.json`。命令读取的是宿主配置。调用 Go 方法时，缺少的字符串参数会取零值 `""`。如果不接受空值，在方法内校验。
 
 ## 8. 发布
 

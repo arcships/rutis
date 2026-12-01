@@ -4,7 +4,7 @@ A [rutis](https://github.com/arcships/rutis) plugin, run by the Bun runtime. Its
 
 ```bash
 bun install
-bun test                   # unit tests, no host needed
+bun test                   # starts rutis-host test
 bun run check              # type check (Bun runs TypeScript without checking it)
 bunx --bun rutis-host dev  # run it in a local host; changes reload it
 ```

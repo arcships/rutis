@@ -19,7 +19,7 @@ npm test
 | 文件 | 作用 |
 | --- | --- |
 | `src/index.ts` | 插件本身 |
-| `test/index.test.ts` | 单元测试，不需要宿主 |
+| `test/index.test.ts` | 测试会启动 `rutis-host test` |
 | `rutis.dev.json` | 本地运行时的几行（第 7 步） |
 | `package.json` | 依赖 `@arcships/rutis`；开发依赖 `@arcships/rutis-host`、`@arcships/rutis-runtime` |
 | `.github/workflows/publish.yml` | 打 `v*` tag 时测试并发布到 npm（第 8 步） |
@@ -37,7 +37,7 @@ export interface Config {
   greeting: string
 }
 
-class Greeter {
+class GreeterService {
   constructor(private readonly greeting: string) {}
 
   hello(name: string): string {
@@ -53,12 +53,12 @@ export default definePlugin<Config>({
   inject: [],
   // The services it provides and their methods (step 2). Only the methods
   // listed here can be called: add each new one.
-  provides: { greeter: { hello: 'async' } },
+  provides: { 'greeter': { hello: 'async' } },
   // The JSON Schema of its config (step 4): the config apply receives has
   // the defaults filled in.
   config: { type: 'object', properties: { greeting: { type: 'string', default: 'Hello' } } },
   apply(ctx, config) {
-    ctx.provide('greeter', new Greeter(config.greeting))
+    ctx.provide('greeter', new GreeterService(config.greeting))
   },
 })
 ```
@@ -312,7 +312,9 @@ npm publish --access public   # 先运行 prepack：tsc 生成 dist/
 
 或者推一个 `v0.1.0` 这样的 tag：模板里的 `.github/workflows/publish.yml` 测试并发布（仓库里需要 `NPM_TOKEN` secret）。
 
-依赖写 `"@arcships/rutis": "^0.25.0"` 这样的范围（`rutis-host new` 写的是它自己的版本）；宿主里装着别的版本时，npm 给插件装它自己的一份，几份可以并存。
+依赖写 `"@arcships/rutis": "^0.25.1"` 这样的范围（`rutis-host new` 写的是它自己的版本）；宿主里装着别的版本时，npm 给插件装它自己的一份，几份可以并存。
+
+发布前，在插件目录运行 `npm pack`。到已配置 Node 并提供本例所需 `translate` 服务的宿主项目运行 `rutis-host add /path/to/package.tgz rutis.json`、`rutis-host check rutis.json`、`rutis-host run rutis.json`。另开终端，在宿主目录用 `rutis-host status rutis.json` 查看状态，再用 `rutis-host call --config rutis.json greeter.hello Ada` 调用服务。对于单个源码文件，直接在 `rutis.json` 的行里写 `"name": "./plugins/hello.ts"`。
 
 宿主怎样装你的插件见 [rutis-host：宿主怎样装插件](rutis-host.md#宿主怎样装插件)。
 

@@ -5,7 +5,7 @@ export interface Config {
   greeting: string
 }
 
-class Greeter {
+class {{Type}}Service {
   constructor(private readonly greeting: string) {}
 
   hello(name: string): string {
@@ -21,11 +21,11 @@ export default definePlugin<Config>({
   inject: [],
   // The services it provides and their methods (step 2). Only the methods
   // listed here can be called: add each new one.
-  provides: { greeter: { hello: 'async' } },
+  provides: { '{{name}}': { hello: 'async' } },
   // The JSON Schema of its config (step 4): the config apply receives has
   // the defaults filled in.
   config: { type: 'object', properties: { greeting: { type: 'string', default: 'Hello' } } },
   apply(ctx, config) {
-    ctx.provide('greeter', new Greeter(config.greeting))
+    ctx.provide('{{name}}', new {{Type}}Service(config.greeting))
   },
 })

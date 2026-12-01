@@ -84,6 +84,7 @@
 | --- | --- | --- |
 | `reentrant-sync` | Rust、Python、Go、Swift、Kotlin | 同步调用可以在同一执行栈上重入；每个进来的调用有自己的线程或栈。 |
 | `sync-stack` | Node、Bun、Python | 单线程、单栈；同步等待会叠在这一个栈上。 |
+| `app-services` | 开启 `servicesOnly` 的 Swift 和 Kotlin `RutisApp` | 两端显式选择纯服务互调。每个 App 在握手时检查对端声明是否与本地设置相符。[纯服务互调设计](design-mobile-app-services-2026-11-30.md) |
 | `node` | 会话插件（宿主一侧的 `Greet`）加在自己的声明里 | 这一端是完整的框架节点。`crates/rutis-bridge/src/session/plugin/greet.rs:34-36`；`crates/rutis-bridge/src/session/plugin/mod.rs:352` |
 | `runtime` | Node、Bun、Python、Go、Swift、Kotlin 运行时进程 | 这一端是运行时进程，可被宿主挂载或拨号。`node/rutis-runtime/src/runner.mjs:39`；`bun/rutis-bun/src/main.ts:118`；`python/rutis/rutis/__main__.py:72`；`go/rutis/internal/runtime/serve.go:99`；`swift/rutis/Sources/Rutis/Remote/App.swift:356`；`kotlin/rutis/rutis/src/shared/kotlin/arcships/rutis/RutisApp.kt:122`；`crates/rutis-bridge/src/session/plugin/mod.rs:369` |
 | `plugins` | Rust；Node/Bun 作为宿主时 | 这一端收插件定义值。`crates/rutis-bridge/src/session/rpc.rs:918-922`；`docs/guarantees.md` 的 `bridge/plugin-values` |
@@ -122,7 +123,7 @@
 
 `SESS-24` **当前。** `hello.endpoint` 必须存在且是合法端点 id：非空，只含小写字母、数字和 `-`。缺失、非法，或（设置了期望时）与本端期望的不一致都使握手失败：缺失与非法是 `Incompatible`（Rust 内层原因：`the far end named no endpoint` / `invalid endpoint id …`），期望不符或自称本端 id 是 `IdentityMismatch`。`crates/rutis-bridge/src/session/rpc.rs:2463-2479`；`crates/rutis-bridge/src/channel/mod.rs:77-109`；测试 `crates/rutis-bridge/src/session/rpc/tests.rs::endpoint_format::a_greeting_from_another_endpoint_fails_the_handshake`
 
-`SESS-25` **明确不保证。** 没有实现提供“声明必需能力”的入口，握手不会因为对端缺少某个能力而拒绝。Rust 的 `Greet` 曾有一个 `require` 字段，唯一的生产调用传的是空列表，没有入口能传入非空能力，已删除；Go 的 `peer.Options.Require` 在 `internal/peer` 里，同样没有调用方；Node、Bun、Python、Swift、Kotlin 没有这项检查。对端不声明某种能力时，只有用到它的地方才失败（例如带标记的值不发送，`SESS-11`）。`crates/rutis-bridge/src/session/plugin/greet.rs:12-19`；`go/rutis/internal/peer/peer.go:111-114`
+`SESS-25` **明确不保证。** 协议没有通用的必需能力列表。发送端在使用相应能力时检查声明（例如 `SESS-11` 的带标记值）。Swift 和 Kotlin App 还会在握手时检查双方选择的 App 模式（§2.4）。`crates/rutis-bridge/src/session/plugin/greet.rs:12-19`
 
 `SESS-26` **当前。** 会话插件等待问候最多 10 秒；超时以传输错误 `the far end did not greet in time` 结束会话。`crates/rutis-bridge/src/session/plugin/mod.rs:46-47,102-110`；测试 `crates/rutis-bridge/tests/session/session_plugin.rs:130-154`
 

@@ -93,6 +93,15 @@ internal object EventsRuntime {
     /** Registers a listener of `row` (Ctx.on). */
     fun on(rt: RuntimeState, row: Row, name: String, prepend: Boolean, global: Boolean, fn: suspend (EventArgs) -> Any?): () -> Unit {
         checkListen(name)
+        if (rt.servicesOnly) {
+            val error = needsEventHost(name)
+            val loading = synchronized(rt.lock) {
+                if (rt.rows[row.key] !== row || row.unloading) throw IllegalStateException("rutis: row ${row.name} is not active")
+                row.pending?.add(CompletableFuture.completedFuture(error)) == true
+            }
+            if (!loading) Report.line("rutis: registration of listener of $name in row ${row.name} failed: ${Report.failure(error)}")
+            return {}
+        }
         val listener: LocalListener
         synchronized(rt.lock) {
             if (rt.rows[row.key] !== row || row.unloading) throw IllegalStateException("rutis: row ${row.name} is not active")
@@ -170,6 +179,9 @@ internal object EventsRuntime {
         if (ids.isNotEmpty() && session != null && !rt.closing) session.notify("", "events.off", listOf(ids.map { it.id }))
     }
 
+    private fun needsEventHost(name: String) =
+        RutisException(RutisException.BINDING_ERROR, "event $name needs a host that provides events")
+
     /** Dispatches an emission of `row` through the host; `terminal` only in a waterfall. */
     suspend fun dispatch(
         rt: RuntimeState,
@@ -181,6 +193,7 @@ internal object EventsRuntime {
         keep: (suspend (Listener) -> Boolean)?,
     ): Any? {
         checkEmit(name)
+        if (rt.servicesOnly) throw needsEventHost(name)
         val values = args.map(Native::fromNative)
         val wait = synchronized(rt.lock) {
             if (rt.rows[row.key] !== row) throw RutisException(RutisException.BINDING_ERROR, "row ${row.name} is not loaded in this runtime")

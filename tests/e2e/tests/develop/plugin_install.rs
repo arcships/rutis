@@ -31,6 +31,7 @@ const NPM_ENV: &[(&str, &str)] = &[
 fn rutis_host(s: &Scenario, dir: &str, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
     let mut host = s.host_in_with(dir, args, env);
     let ended = host.wait_exit_within(build_guard());
+    host.wait_output_end();
     let said = host
         .lines()
         .iter()

@@ -19,7 +19,7 @@ The project:
 | File | What it is |
 | --- | --- |
 | `src/index.ts` | The plugin |
-| `test/index.test.ts` | Unit tests; no host needed |
+| `test/index.test.ts` | Tests launch `rutis-host test` |
 | `rutis.dev.json` | The rows to run locally (step 7) |
 | `package.json` | Depends on `@arcships/rutis`; dev dependencies `@arcships/rutis-host`, `@arcships/rutis-runtime` |
 | `.github/workflows/publish.yml` | Tests and publishes to npm on a `v*` tag (step 8) |
@@ -37,7 +37,7 @@ export interface Config {
   greeting: string
 }
 
-class Greeter {
+class GreeterService {
   constructor(private readonly greeting: string) {}
 
   hello(name: string): string {
@@ -53,12 +53,12 @@ export default definePlugin<Config>({
   inject: [],
   // The services it provides and their methods (step 2). Only the methods
   // listed here can be called: add each new one.
-  provides: { greeter: { hello: 'async' } },
+  provides: { 'greeter': { hello: 'async' } },
   // The JSON Schema of its config (step 4): the config apply receives has
   // the defaults filled in.
   config: { type: 'object', properties: { greeting: { type: 'string', default: 'Hello' } } },
   apply(ctx, config) {
-    ctx.provide('greeter', new Greeter(config.greeting))
+    ctx.provide('greeter', new GreeterService(config.greeting))
   },
 })
 ```
@@ -312,7 +312,9 @@ npm publish --access public   # runs prepack first: tsc writes dist/
 
 Or push a tag such as `v0.1.0`: the template's `.github/workflows/publish.yml` tests and publishes it (the repository needs an `NPM_TOKEN` secret).
 
-The dependency is a range such as `"@arcships/rutis": "^0.25.0"` (`rutis-host new` writes its own version); when a host has another version installed, npm gives the plugin its own copy, and several copies can coexist.
+The dependency is a range such as `"@arcships/rutis": "^0.25.1"` (`rutis-host new` writes its own version); when a host has another version installed, npm gives the plugin its own copy, and several copies can coexist.
+
+Before publishing, run `npm pack` in the plugin directory. In a host project with Node configured and the example’s `translate` service installed, run `rutis-host add /path/to/package.tgz rutis.json`, then `rutis-host check rutis.json` and `rutis-host run rutis.json`. In another terminal in the host directory, run `rutis-host status rutis.json` and `rutis-host call --config rutis.json greeter.hello Ada`. For a standalone source file, set a row’s `name` to `"./plugins/hello.ts"` directly in `rutis.json`.
 
 How a host installs your plugin: [rutis-host: how a host installs plugins](rutis-host.en.md#how-a-host-installs-plugins).
 

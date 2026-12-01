@@ -51,13 +51,14 @@ fn sdk() -> String {
     )
 }
 
-/// A row that uses `greeter`: what a host's own plugin, or a plugin of
+/// A row that uses the generated services: what a host's own plugin, or a plugin of
 /// someone else's, would be.
-fn user(dir: &Path) {
+fn user(dir: &Path, services: &[&str]) {
     let source = format!(
         "import {{ definePlugin }} from '{}'\n\
-         export default definePlugin({{ inject: ['greeter'], apply() {{}} }})\n",
-        sdk()
+         export default definePlugin({{ inject: {}, apply() {{}} }})\n",
+        sdk(),
+        json!(services)
     );
     std::fs::write(dir.join("user.mjs"), source).unwrap();
 }
@@ -72,23 +73,24 @@ fn dev_config(project: &Path) -> serde_json::Value {
     config
 }
 
-/// What `check` says of a healthy configuration with a template's plugin
-/// (row `greeter`) and a row using its service: no warning, every row ok,
-/// the template's service declared.
-fn passes(dir: &Path, provides: &str) {
+/// Each generated row declares its service, and the consumer resolves them all.
+fn passes(dir: &Path, services: &[&str]) {
     let (status, stdout, stderr) = check_strict(dir);
     let context = format!("status {status}\nstdout:\n{stdout}\nstderr:\n{stderr}");
     assert_eq!(status, 0, "{context}");
     assert_eq!(stderr, "", "{context}");
-    assert!(
-        stdout.contains(&format!("  provides: {provides}\n")),
-        "{context}"
-    );
-    for row in ["greeter (", "user ("] {
+    for &service in services {
+        let provides = json!({ (service): { "hello": "async" } });
+        assert!(
+            stdout.contains(&format!("  provides: {provides}\n")),
+            "{context}"
+        );
+    }
+    for row in services.iter().copied().chain(["user"]) {
         assert!(
             stdout
                 .lines()
-                .any(|line| line.starts_with(row) && line.ends_with("): ok")),
+                .any(|line| line.starts_with(&format!("{row} (")) && line.ends_with("): ok")),
             "{row}: {context}"
         );
     }
@@ -101,55 +103,34 @@ fn passes(dir: &Path, provides: &str) {
 #[test]
 fn the_templates_declare_what_they_provide() {
     let dir = tempfile::tempdir().unwrap();
-    // TypeScript: the generated plugin as written, but for where its SDK
-    // comes from (the checkout's, not an installed package).
-    let node = dir.path().join("node");
-    std::fs::create_dir_all(&node).unwrap();
-    rutis_host::new::create(&node, "greeter", "node").unwrap();
-    let index = node.join("greeter/src/index.ts");
+    let root = dir.path();
+    rutis_host::new::create(root, "word-count", "node").unwrap();
+    rutis_host::new::create(root, "hello", "python").unwrap();
+    // Use the checkout's SDK for the Node import.
+    let index = root.join("word-count/src/index.ts");
     let source = std::fs::read_to_string(&index).unwrap();
-    assert!(source.contains("from '@arcships/rutis'"), "{source}");
     let source = source.replace("from '@arcships/rutis'", &format!("from '{}'", sdk()));
-    std::fs::write(&index, source).unwrap();
+    std::fs::write(index, source).unwrap();
     std::fs::write(
-        node.join("package.json"),
+        root.join("package.json"),
         r#"{ "name": "app", "type": "module" }"#,
     )
     .unwrap();
-    user(&node);
-    let config = json!({
-        "runtimes": { "node": { "runtime": repo().join("node/rutis-runtime") } },
-        "rows": [
-            { "id": "greeter", "name": "./greeter/src/index.ts", "config": dev_config(&node.join("greeter")) },
-            { "id": "user", "name": "./user.mjs" }
-        ]
-    });
-    std::fs::write(node.join("rutis.json"), config.to_string()).unwrap();
-    passes(&node, r#"{"greeter":{"hello":"async"}}"#);
-
-    // Python: the module the template makes, in the Python runtime's
-    // project; the row using it in Node.
-    let python = dir.path().join("python");
-    std::fs::create_dir_all(&python).unwrap();
-    rutis_host::new::create(&python, "hello", "python").unwrap();
-    std::fs::write(
-        python.join("package.json"),
-        r#"{ "name": "app", "type": "module" }"#,
-    )
-    .unwrap();
-    user(&python);
+    let services = ["word-count", "hello"];
+    user(root, &services);
     let config = json!({
         "runtimes": {
             "node": { "runtime": repo().join("node/rutis-runtime") },
             "py": { "project": "hello/src" }
         },
         "rows": [
-            { "id": "greeter", "name": "py:hello", "config": dev_config(&python.join("hello")) },
+            { "id": "word-count", "name": "./word-count/src/index.ts", "config": dev_config(&root.join("word-count")) },
+            { "id": "hello", "name": "py:hello", "config": dev_config(&root.join("hello")) },
             { "id": "user", "name": "./user.mjs" }
         ]
     });
-    std::fs::write(python.join("rutis.json"), config.to_string()).unwrap();
-    passes(&python, r#"{"greeter":{"hello":"async"}}"#);
+    std::fs::write(root.join("rutis.json"), config.to_string()).unwrap();
+    passes(root, &services);
 }
 
 /// The Go template, built against the checkout's Go SDK: its binary's
@@ -184,7 +165,7 @@ fn the_go_template_declares_what_it_provides() {
         r#"{ "name": "app", "type": "module" }"#,
     )
     .unwrap();
-    user(dir.path());
+    user(dir.path(), &["greeter"]);
     let config = json!({
         "runtimes": {
             "node": { "runtime": repo().join("node/rutis-runtime") },
@@ -196,7 +177,7 @@ fn the_go_template_declares_what_it_provides() {
         ]
     });
     std::fs::write(dir.path().join("rutis.json"), config.to_string()).unwrap();
-    passes(dir.path(), r#"{"greeter":{"hello":"async"}}"#);
+    passes(dir.path(), &["greeter"]);
 }
 
 /// The Go template's own test passes: `go test` runs the plugin under

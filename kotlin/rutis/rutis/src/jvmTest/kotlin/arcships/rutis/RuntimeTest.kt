@@ -4,6 +4,7 @@ import arcships.rutis.internal.RuntimeState
 import arcships.rutis.internal.Schema
 import arcships.rutis.testing.RutisTest
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
@@ -188,6 +189,24 @@ class RuntimeTest {
             rt.load("own", "own", plugin.name, config("""{"city":"Oslo","home":{"lat":"north","lon":1}}"""), emptyMap(), emptyMap(), emptyList(), own = true)
         }
         assertEquals("config: home.lat should be a number, got \"north\"", nested.message)
+    }
+
+    @Test
+    fun sessionCleanupsShareOneBudget() = runBlocking<Unit> {
+        for (slow in listOf(false, true)) {
+            val finished = Collections.synchronizedList(mutableListOf<Int>())
+            var loaded = 0
+            val plugin = Rutis.define<Rutis.NoConfig>(name = "cleanup") { ctx, _ ->
+                val number = ++loaded
+                ctx.effect {
+                    if (slow) delay(650)
+                    finished.add(number)
+                }
+            }
+            val rt = loadRows(plugin, rows = 2)
+            assertEquals(!slow, rt.dispose(1_000))
+            assertEquals(if (slow) listOf(2) else listOf(2, 1), finished.toList())
+        }
     }
 
     @Test

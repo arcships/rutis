@@ -72,7 +72,7 @@ class RuntimeSession private constructor(val peer: Peer, val runtime: RuntimeSta
             maxTransfer: Long? = null,
         ): RuntimeSession {
             if (!open) checkPlugins(plugins)
-            val runtime = RuntimeState(if (own != null) emptyList() else plugins, open)
+            val runtime = RuntimeState(if (own != null) emptyList() else plugins, open, servicesOnly = endpoint.servicesOnly == true)
             if (shutdownMillis != null) runtime.shutdownMillis = shutdownMillis
             val peer = Peer(
                 channel,

@@ -10,12 +10,14 @@ test('a platform package carries the binary, its os and cpu, and the host versio
   const dir = mkdtempSync(join(tmpdir(), 'rutis-host-'))
   const binary = join(dir, 'rutis-host')
   writeFileSync(binary, '#!/bin/sh\n')
+  writeFileSync(join(dir, 'npm-signal-group.node'), 'signal forwarder fixture')
   const out = join(dir, 'pkg')
   execFileSync(process.execPath, [new URL('../scripts/platform-package.mjs', import.meta.url).pathname, 'linux', 'x64', binary, out])
   const manifest = JSON.parse(readFileSync(join(out, 'package.json'), 'utf8'))
   const host = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(manifest.name, '@arcships/rutis-host-linux-x64')
   assert.equal(manifest.version, host.version)
+  assert.equal(readFileSync(join(out, 'bin', 'npm-signal-group.node'), 'utf8'), 'signal forwarder fixture')
   assert.deepEqual([manifest.os, manifest.cpu], [['linux'], ['x64']])
   assert.ok(statSync(join(out, 'bin', 'rutis-host')).mode & 0o111)
   assert.equal(host.optionalDependencies[manifest.name], host.version, 'the host depends on it at its version')
@@ -117,6 +119,8 @@ test('the launcher passes the descriptor of --channel fd:<n> on to rutis-host', 
   cpSync(new URL('../bin/rutis-host.mjs', import.meta.url), launcher)
   const bin = join(dir, `node_modules/@arcships/rutis-host-${process.platform}-${process.arch}/bin`)
   mkdirSync(bin, { recursive: true })
+  // npm test runs this launcher in a lifecycle environment, like a real install.
+  execFileSync('sh', [new URL('../scripts/build-signal-group.sh', import.meta.url).pathname, join(bin, 'npm-signal-group.node')])
   // The stand-in writes its arguments to descriptor 3.
   writeFileSync(join(bin, 'rutis-host'), `#!${process.execPath}
 require('node:fs').writeSync(3, process.argv.slice(2).join(' '))

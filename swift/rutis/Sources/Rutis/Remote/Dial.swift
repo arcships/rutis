@@ -513,7 +513,7 @@ func sessionFailure(_ error: Error, closeCode: Int?) -> DialFailure {
     if closeCode == CloseCode.rejected { return .authRejected }
     if let ended = error as? SessionEnded {
         switch ended.kind {
-        case .incompatible, .refused: return .incompatible
+        case .incompatible, .refused, .appModeMismatch: return .incompatible
         case .mismatch: return .authRejected
         default: break
         }

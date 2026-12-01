@@ -670,6 +670,10 @@ pub fn read_text(path: &Path) -> Result<String, String> {
             "{}: {error}: name the configuration, as `rutis-host run path/to/rutis.json`",
             path.display()
         ),
+        std::io::ErrorKind::InvalidData => format!(
+            "{}: expected a UTF-8 host configuration; to check a plugin binary, list it under runtimes and pass the configuration to `rutis-host check`",
+            path.display()
+        ),
         _ => format!("{}: {error}", path.display()),
     })
 }

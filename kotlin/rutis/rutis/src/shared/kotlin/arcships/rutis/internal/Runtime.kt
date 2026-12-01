@@ -185,7 +185,9 @@ internal class Row(
 }
 
 /** The rows one controller loads into this process. */
-class RuntimeState(plugins: List<Plugin>, private val open: Boolean = false) {
+class RuntimeState internal constructor(plugins: List<Plugin>, private val open: Boolean, internal val servicesOnly: Boolean) {
+    constructor(plugins: List<Plugin>, open: Boolean = false) : this(plugins, open, false)
+
     internal val plugins: MutableMap<String, Plugin> = java.util.concurrent.ConcurrentHashMap(plugins.associateBy { it.name })
 
     /**
@@ -258,12 +260,10 @@ class RuntimeState(plugins: List<Plugin>, private val open: Boolean = false) {
     private var servicesOffer: Long? = null
     private var farOffers = 0L
 
-    /**
-     * Whether rutis offered `events`: it serves this side a runtime session
-     * (`host`, `service`, `events` and `rows` come together), and an
-     * application's own plugins install only from then on.
-     */
-    private var hosting = false
+    /** App plugins can install after a matched services-only greeting or the host's first events offer. */
+    private var canInstall = servicesOnly
+    private var waitingForEventsFrom: String? = null
+    private val missingServices = HashMap<String, List<String>>()
 
     /** The services rutis announced, by name: the newest version it said of each, null methods once withdrawn. */
     internal val far = HashMap<String, FarService>()
@@ -483,12 +483,13 @@ class RuntimeState(plugins: List<Plugin>, private val open: Boolean = false) {
         farOffers = version
         val families = (offers["families"] as? List<*>).orEmpty()
         val offer = if ("services" in families) ((offers["since"] as? Map<*, *>)?.get("services") as? Number)?.toLong() ?: 0 else null
-        if ("events" in families && !hosting) {
-            hosting = true
+        if ("events" in families && !canInstall) {
+            canInstall = true
             reconcile()
         }
         if (offer == servicesOffer) return@synchronized
         servicesOffer = offer
+        if (offer != null && !canInstall) reconcile()
         if (offer != null) for ((id, service) in shared.entries.sortedBy { it.value.version }) announce(id, service)
     }
 
@@ -519,18 +520,14 @@ class RuntimeState(plugins: List<Plugin>, private val open: Boolean = false) {
     private fun available(name: String): Boolean =
         services[name]?.takeUnless { it.unloading } != null || far[name]?.methods != null || hosts.containsKey(name)
 
-    /**
-     * Installs an application's own plugins once rutis greeted: offers
-     * `services` (rutis's services come to this side), then, once rutis
-     * offers `events` (the families its plugins call are there then), each
-     * plugin, in order, with its configuration, once every service it
-     * injects is there. A far end that never offers `events` serves no
-     * runtime session: the plugins have nothing to install into and do not
-     * install.
-     */
+    /** Offers services after greeting and installs eligible plugins as their dependencies become available. */
     fun install(plugins: List<Pair<Plugin, Any?>>) {
         val session = session ?: return
-        synchronized(lock) { own = plugins }
+        val peer = session.greeting()
+        synchronized(lock) {
+            own = plugins
+            waitingForEventsFrom = peer?.takeIf { "runtime" in it.capabilities && "node" !in it.capabilities }?.endpoint
+        }
         session.notify("", "link.offers", listOf(linkOffers()))
         reconcile()
     }
@@ -556,11 +553,12 @@ class RuntimeState(plugins: List<Plugin>, private val open: Boolean = false) {
             settling = true
         }
         while (true) {
+            var messages = emptyList<String>()
             val next = synchronized(lock) {
                 var found: Triple<Plugin, Any?, Boolean>? = null
                 if (!closing) {
                     for ((plugin, config) in own) {
-                        val ready = hosting && plugin.inject.all(::available)
+                        val ready = canInstall && plugin.inject.all(::available)
                         when (ownStates[plugin.name] ?: OwnState.Waiting) {
                             OwnState.Waiting -> if (ready) found = Triple(plugin, config, true)
                             OwnState.Loaded -> if (!ready) found = Triple(plugin, config, false)
@@ -569,9 +567,14 @@ class RuntimeState(plugins: List<Plugin>, private val open: Boolean = false) {
                         if (found != null) break
                     }
                 }
-                if (found == null) settling = false
+                if (found == null) {
+                    if (!closing) messages = waitDiagnostics()
+                    settling = false
+                }
                 found
-            } ?: return
+            }
+            messages.forEach(Report::line)
+            if (next == null) return
             val (plugin, config, loading) = next
             val name = plugin.name
             if (loading) {
@@ -591,6 +594,26 @@ class RuntimeState(plugins: List<Plugin>, private val open: Boolean = false) {
     }
 
     // ── Rows ─────────────────────────────────────────────────────
+
+    /** Called under lock after the ready plugins have settled. */
+    private fun waitDiagnostics(): List<String> {
+        if (!servicesOnly) {
+            val peer = waitingForEventsFrom ?: return emptyList()
+            if (canInstall || servicesOffer == null) return emptyList()
+            waitingForEventsFrom = null
+            return listOf("rutis: waiting for $peer to provide events (for two apps, enable servicesOnly on both)")
+        }
+        return buildList {
+            for ((plugin, _) in own) {
+                val missing = plugin.inject.filterNot(::available).distinct().sorted()
+                if (missing.isEmpty()) {
+                    missingServices.remove(plugin.name)
+                } else if (missingServices.put(plugin.name, missing) != missing) {
+                    add("rutis: plugin ${plugin.name}: waiting for ${missing.joinToString(", ")}")
+                }
+            }
+        }
+    }
 
     /**
      * Loads row `key`, whose id in the configuration is `name`, running
@@ -784,7 +807,10 @@ class RuntimeState(plugins: List<Plugin>, private val open: Boolean = false) {
             // up (an application's own plugin), within the deadline.
             val withdrawals = synchronized(lock) {
                 withdrawing.removeAll { it.isDone }
-                ArrayList(withdrawing)
+                // A services-only peer may already have stopped behind a relay. Its
+                // acknowledgement cannot own this app's cleanup deadline. shutdown()
+                // still flushes the queued withdrawals before closing the channel.
+                if (servicesOnly && closing) emptyList() else ArrayList(withdrawing)
             }
             if (withdrawals.isNotEmpty()) {
                 withTimeoutOrNull(waitBudget) { withdrawals.forEach { it.await() } }

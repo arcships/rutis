@@ -119,7 +119,7 @@ export default definePlugin<Config>({{
   config: {{ type: 'object', properties: {{ greeting: {{ type: 'string', default: 'Hello' }} }} }},
   apply(ctx, config) {{
     console.log(`demo v{n} applied ${{process.execPath}}`)
-    ctx.provide('greeter', new Greeter(config.greeting ?? 'Hello'))
+    ctx.provide('demo', new Greeter(config.greeting ?? 'Hello'))
     return () => console.log('demo v{n} cleanup')
   }},
 }})
@@ -146,7 +146,7 @@ class Greeter:
 
 def apply(ctx, config):
     print(f"demo v{n} applied {{sys.executable}}", flush=True)
-    ctx.provide("greeter", Greeter(config.get("greeting", "Hello")))
+    ctx.provide("demo", Greeter(config.get("greeting", "Hello")))
     return lambda: print("demo v{n} cleanup", flush=True)
 
 
@@ -445,10 +445,10 @@ fn command_line_tools() -> bool {
         .unwrap_or(false)
 }
 
-fn greet(probe: &Probe, host: &mut Host) -> Value {
+fn greet(probe: &Probe, host: &mut Host, service: &str) -> Value {
     probe
-        .call(host, "greeter", "hello", json!(["Ada"]))
-        .expect("greeter.hello")
+        .call(host, service, "hello", json!(["Ada"]))
+        .expect("greeting service call")
 }
 
 /// After a good edit: the new version runs, and the probe has started
@@ -539,11 +539,18 @@ fn dev_loop(kind: Kind) {
     // The template declares its `provides` (#666): check knows the
     // greeter before it runs.
     check.expect("demo");
-    check.expect("provides: {\"greeter\":{\"hello\":\"async\"}}");
+    let service = match kind {
+        Kind::Go | Kind::Swift => "greeter",
+        Kind::Node | Kind::Bun | Kind::Python => "demo",
+    };
+    check.expect(&format!(
+        "provides: {}",
+        json!({(service): {"hello": "async"}})
+    ));
 
     // 4. dev, with a probe that calls the greeter.
     let (lang, dir) = kind.probe();
-    let probe = s.probe_in(&format!("demo/{dir}"), "probe", lang, &["greeter"]);
+    let probe = s.probe_in(&format!("demo/{dir}"), "probe", lang, &[service]);
     let mut dev_json = json!({
         "rows": [{ "id": "demo", "config": { "greeting": "Hello" } }, probe.row()],
     });
@@ -562,13 +569,13 @@ fn dev_loop(kind: Kind) {
     }
     dev.expect("rutis-host dev: running demo; changes reload it (Ctrl-C ends)");
     probe.started(&mut dev);
-    assert_eq!(greet(&probe, &mut dev), json!("Hello, Ada!"));
+    assert_eq!(greet(&probe, &mut dev, service), json!("Hello, Ada!"));
 
     // 5. An edit: v2 runs, after the probe started again.
     s.replace(&source, kind.version(2));
     edited(kind, &mut dev, &probe);
     let applied = dev.expect("demo v2 applied ");
-    assert_eq!(greet(&probe, &mut dev), json!("Hello, Ada! (v2)"));
+    assert_eq!(greet(&probe, &mut dev, service), json!("Hello, Ada! (v2)"));
     if kind == Kind::Python {
         // A8: the project's own interpreter (`Scripts\python.exe` on
         // Windows).
@@ -596,7 +603,7 @@ fn dev_loop(kind: Kind) {
         dev.wait_for(&format!("the error's location ({file}, line 5)"), located);
     }
     // Only the row whose file broke: the probe runs on, not restarted.
-    assert_eq!(greet(&probe, &mut dev), json!("Hello, Ada! (v2)"));
+    assert_eq!(greet(&probe, &mut dev, service), json!("Hello, Ada! (v2)"));
     assert_eq!(
         dev.count("demo v2 cleanup"),
         0,
@@ -607,7 +614,7 @@ fn dev_loop(kind: Kind) {
     s.replace(&source, kind.version(3));
     edited(kind, &mut dev, &probe);
     dev.expect("demo v3 applied ");
-    assert_eq!(greet(&probe, &mut dev), json!("Hello, Ada! (v3)"));
+    assert_eq!(greet(&probe, &mut dev, service), json!("Hello, Ada! (v3)"));
     if kind.compiled() {
         // Only the build that runs is kept: the others are deleted once
         // they can be (Windows holds the image of a process that just
@@ -653,7 +660,7 @@ fn dev_loop(kind: Kind) {
             edited(kind, &mut dev, &probe);
             dev.expect("probe: reloaded (");
             dev.expect("demo v4 applied ");
-            assert_eq!(greet(&probe, &mut dev), json!("Hello, Ada! (v4)"));
+            assert_eq!(greet(&probe, &mut dev, service), json!("Hello, Ada! (v4)"));
             4
         }
         false => 3,

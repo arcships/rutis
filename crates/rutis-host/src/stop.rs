@@ -123,7 +123,7 @@ pub struct Signals {
     #[cfg(unix)]
     interrupt: Option<tokio::signal::unix::Signal>,
     #[cfg(unix)]
-    terminate: Option<tokio::signal::unix::Signal>,
+    terminate: unix_term::Terms,
     #[cfg(unix)]
     hangup: Option<tokio::signal::unix::Signal>,
     #[cfg(windows)]
@@ -142,8 +142,8 @@ impl Signals {
             use tokio::signal::unix::SignalKind;
             Ok(Self {
                 interrupt: unix_signal(SignalKind::interrupt()).map_err(cannot)?,
-                terminate: unix_signal(SignalKind::terminate()).map_err(cannot)?,
                 hangup: unix_signal(SignalKind::hangup()).map_err(cannot)?,
+                terminate: unix_term::Terms::listen().map_err(cannot)?,
             })
         }
         #[cfg(windows)]
@@ -163,8 +163,8 @@ impl Signals {
         {
             tokio::select! {
                 () = recv(&mut self.interrupt) => "SIGINT",
-                () = recv(&mut self.terminate) => "SIGTERM",
                 () = recv(&mut self.hangup) => "SIGHUP",
+                () = self.terminate.next() => "SIGTERM",
             }
         }
         #[cfg(windows)]
@@ -177,6 +177,11 @@ impl Signals {
         }
     }
 }
+
+#[cfg(unix)]
+mod unix_term;
+#[cfg(unix)]
+pub(crate) use unix_term::GROUP_PROBE;
 
 /// Listen for `kind`, unless this process was started ignoring it.
 #[cfg(unix)]

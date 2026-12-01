@@ -3,6 +3,7 @@ package arcships.rutis.internal.remote
 import arcships.rutis.Plugin
 import arcships.rutis.internal.RuntimeSession
 import arcships.rutis.internal.peer.Endpoint
+import arcships.rutis.internal.peer.AppModeMismatch
 import arcships.rutis.internal.peer.RefusedException
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -267,7 +268,7 @@ class WebSocketServer(
  * [stop] (the rows go, then the connection and the listener close) or a
  * controller is incompatible (it refused the host, older than 0.13).
  */
-class Listening(
+class Listening internal constructor(
     private val server: WebSocketServer,
     private val endpoint: Endpoint,
     private val plugins: List<Plugin>,
@@ -275,7 +276,14 @@ class Listening(
     private val shutdownMillis: Long? = null,
     /** An application's plugins with their configurations, which it installs itself once greeted, instead of rutis's rows running them. */
     private val own: List<Pair<Plugin, Any?>>? = null,
+    private val say: (String) -> Unit,
 ) {
+    constructor(
+        server: WebSocketServer, endpoint: Endpoint, plugins: List<Plugin>, status: (Status) -> Unit = {},
+        shutdownMillis: Long? = null, own: List<Pair<Plugin, Any?>>? = null,
+    ) : this(server, endpoint, plugins, status, shutdownMillis, own, {})
+
+
     private sealed class Event {
         class Accepted(val connection: FrameConnection) : Event()
 
@@ -346,6 +354,9 @@ class Listening(
                     }
                     is Event.Closed -> {
                         if (event.session !== current) continue
+                        (event.session.peer.error as? AppModeMismatch)?.let {
+                            say("refused: incompatible (${it.message}); listening")
+                        }
                         event.session.end()
                         (event.session.peer.error as? RefusedException)?.let { return Ended.Refused(it.reason) }
                         current = null

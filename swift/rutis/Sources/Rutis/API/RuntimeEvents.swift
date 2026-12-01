@@ -76,6 +76,10 @@ final class LocalListener: @unchecked Sendable {
 }
 
 extension Runtime {
+    private func needsEventHost(_ name: String) -> RutisError {
+        RutisError(name: RutisError.Name.bindingError, message: "event \(name) needs a host that provides events")
+    }
+
     /// Registers a listener of `row` (ctx.on).
     func listen(_ row: Row, _ name: String, prepend: Bool, global: Bool, _ body: @escaping ListenerBody) -> () -> Void {
         do {
@@ -88,6 +92,14 @@ extension Runtime {
         guard rows[row.key] === row, !row.unloading else {
             lock.unlock()
             fail(row, RutisError(name: "Error", message: "row \(row.name) is not active"))
+            return {}
+        }
+        if servicesOnly {
+            let error = needsEventHost(name)
+            let loading = row.loading
+            if loading, row.failure == nil { row.failure = error }
+            lock.unlock()
+            if !loading { settings.log("rutis: registration of listener of \(name) in row \(row.name) failed: \(Events.failure(error))") }
             return {}
         }
         listenerSequence += 1
@@ -193,6 +205,7 @@ extension Runtime {
     /// An `emit` (§5.4): sent to the host, returning at once.
     func emitNow(_ row: Row, _ name: String, _ args: [Value], keep: ((Rutis.Advanced.Listener) async throws -> Bool)?) throws -> Value {
         try Events.checkEmit(name)
+        if servicesOnly { throw needsEventHost(name) }
         lock.lock()
         guard rows[row.key] === row else {
             lock.unlock()
@@ -207,6 +220,7 @@ extension Runtime {
                   terminal: (([Value]) async throws -> Value)?) async throws -> Value
     {
         try Events.checkEmit(name)
+        if servicesOnly { throw needsEventHost(name) }
         lock.lock()
         guard rows[row.key] === row else {
             lock.unlock()

@@ -151,6 +151,8 @@ The template's test fails now (it gives no `translate`); step 6 replaces it.
 
 A hand-written Schema, defaults with `default`, telling "left out" from "written empty": see [plugin API: Configuration](plugin-api.en.md#configuration).
 
+A Go `json` tag sets the property name. Omitting `omitempty` does not make it required. To require a field or publish a default, set `Plugin.Schema` with JSON Schema’s `required` or `default`. A fallback in `Apply` only takes effect when the plugin starts.
+
 ## 5. Emit and listen to events
 
 Each greeting, `greeter` emits the event `greeter/greeted` with the name; it also listens to that event itself to count the greetings, which a new method `count` returns. Replace `plugin.go` with:
@@ -187,7 +189,7 @@ func (g *Greeter) Hello(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := g.plugin.Emit(ctx, "greeter/greeted", name); err != nil {
+	if err := g.plugin.Parallel(ctx, "greeter/greeted", name); err != nil {
 		return "", err
 	}
 	return word + ", " + name + "!", nil
@@ -219,6 +221,7 @@ var Plugin = rutis.Define(rutis.Plugin[Config]{
 })
 ```
 
+- `ctx.Parallel(ctx, name, args...)` waits for all listeners before `Hello` returns. The test can then read the count.
 - `ctx.Emit(ctx, name, args...)` emits an event and returns at once, without waiting for the listeners; the `error` only says the event was refused. The first argument is the `ctx` the caller gave.
 - `ctx.On(name, listener)` listens to an event. All the listeners in a host, in every language and process, are on one event bus: other plugins, in other languages too, receive `greeter/greeted` as well. Listeners go away when the plugin unloads.
 
@@ -291,7 +294,7 @@ go test ./...
 - `loaded.On` listens to the plugin's events; the listener is a plugin of the test's, on the host's bus.
 - While the plugin is not up, `loaded.Service(name)` fails the test with the row's state line, exactly as `dev` says it (`rutistest: greeter: waiting for translate (nothing provides it yet)`); `loaded.Waiting()` gives that line, and `""` once it runs. A call that does not return is failed by the tool at 30 seconds (or at the `ctx`'s own deadline), as a `*rutistest.Error` whose `Code` is `timeout`.
 - `loaded.Unload()` unloads the plugin; the row also goes when the test ends.
-- The host checks what it checks for every row: the configuration matches the Schema (`TryLoad` gives back its line, `weather: config: city is required`), the services in `Inject` are there.
+- The host checks the row’s config against the plugin schema and waits for the services listed in `Inject`. Here that service is `translate`.
 
 The service types a host gives (`rutis-host types`) come in TypeScript and Python only; a Go plugin writes the struct of function fields from the methods in the host's documentation. The rest of the testing tool: see [plugin API: The Go test tool](plugin-api.en.md#the-go-test-tool).
 
@@ -483,6 +486,8 @@ rutis-host dev: services: greeter (greeter), rutis/loader (host), rutis/sessions
 - A loopback address needs a token too: with neither side setting one, `fakes: disconnected (auth-rejected: 127.0.0.1: upgrade refused with 401 Unauthorized: credentials required); retrying in 30s`.
 - `dev` watches every `.go` file in the project: a change in `dev/fake-translate` rebuilds `greeter` too, but does not restart the fake. After changing the fake, Ctrl-C it in its terminal and run it again.
 - `go build ./...` and `go test ./...` compile `dev/fake-translate` too; the template's release workflow builds only `./cmd/greeter`, so the published binaries have no fake.
+
+To inspect the binary, list it under `runtimes.go` and run `rutis-host check rutis.json`. The command reads a host configuration. When calling a Go method, a missing string argument arrives as its zero value (`""`). Validate it in the method if empty input is invalid.
 
 ## 8. Publish
 

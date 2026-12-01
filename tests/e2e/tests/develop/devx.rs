@@ -385,10 +385,16 @@ fn bun_from_artifacts(s: &Scenario, project: &str, packages: &[&str]) {
 }
 
 /// `rutis-host check` on the template as `new` wrote it: it knows the
-/// template's `greeter`.
-fn check_template(s: &Scenario, project: &str, launcher: &Path, env: &[(&str, &str)]) {
+/// generated service and its initial hello method.
+fn check_template(
+    s: &Scenario,
+    project: &str,
+    launcher: &Path,
+    env: &[(&str, &str)],
+    service: &str,
+) {
     let mut check = run(s, project, launcher, &["check"], env);
-    check.expect("\"greeter\":{\"hello\":\"async\"}");
+    check.expect(&format!("\"{service}\":{{\"hello\":\"async\"}}"));
 }
 
 /// risk: B1 (the TypeScript plugin author's path, #663)
@@ -405,7 +411,7 @@ fn a_typescript_plugin_is_written_tested_reloaded_and_packed() {
     npm_from_artifacts(&s, &project, &ours);
     // The template as it comes: its example and its tests.
     run(&s, &project, npm(), &["test"], &[]);
-    check_template(&s, &project, &launcher, &[]);
+    check_template(&s, &project, &launcher, &[], "weather");
     // The weather plugin.
     s.replace(format!("{project}/src/index.ts"), WEATHER_TS);
     s.write(format!("{project}/dev/fake-llm.ts"), FAKE_LLM_TS);
@@ -471,7 +477,7 @@ fn a_bun_plugin_is_written_tested_reloaded_and_packed() {
     bun_from_artifacts(&s, &project, &ours);
     // The template as it comes: its example and its tests.
     run(&s, &project, "bun", &["test"], &[]);
-    check_template(&s, &project, &launcher, &[]);
+    check_template(&s, &project, &launcher, &[], "weather");
     // The weather plugin.
     s.replace(format!("{project}/src/index.ts"), WEATHER_TS);
     s.write(format!("{project}/dev/fake-llm.ts"), FAKE_LLM_TS);
@@ -618,7 +624,7 @@ fn a_python_plugin_is_written_tested_reloaded_and_packed() {
     // The template as it comes: its example and its tests.
     let unittest = ["-m", "unittest", "discover", "-s", "tests"];
     run(&s, &project, &python, &unittest, &tested);
-    check_template(&s, &project, &venv_host, &[]);
+    check_template(&s, &project, &venv_host, &[], "weather");
     // The weather plugin.
     s.replace(format!("{project}/src/weather/__init__.py"), WEATHER_PY);
     s.write(format!("{project}/src/fake_llm.py"), FAKE_LLM_PY);
@@ -824,7 +830,7 @@ fn a_go_plugin_is_written_tested_reloaded_and_packed() {
         .collect();
     // The template as it comes: its example and its tests.
     run(&s, &project, "go", &["test", "./..."], &env);
-    check_template(&s, &project, &launcher, &env);
+    check_template(&s, &project, &launcher, &env, "greeter");
     // The weather plugin.
     s.replace(format!("{project}/plugin.go"), WEATHER_GO);
     s.replace(format!("{project}/plugin_test.go"), WEATHER_TEST_GO);

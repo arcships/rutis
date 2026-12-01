@@ -8,10 +8,10 @@
 
 ```toml
 [dependencies]
-rutis = "0.23"
-rutis-loader = { version = "0.23", features = ["node"] }
-rutis-bridge = { version = "0.23", features = ["websocket"] }
-rutis-host = "0.23"                # connect::SpawnPlugin 和 languages 启动本机的语言运行时
+rutis = "0.25"
+rutis-loader = { version = "0.25", features = ["node"] }
+rutis-bridge = { version = "0.25", features = ["websocket"] }
+rutis-host = "0.25"                # connect::SpawnPlugin 和 languages 启动本机的语言运行时
 schemars = "1"                     # Builtins::register 解码的配置类型派生 schemars::JsonSchema
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
@@ -24,6 +24,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 | `rutis-host` | 它的 `connect::SpawnPlugin` 启动本机的语言运行时、在它的通道上开一个会话，与 rutis-host 的 `runtimes` 相同；`languages::<语言>::launcher` 是各语言运行时的启动命令 |
 | `rutis-bridge` | 连接其他进程、语言、机器，不带任何语言。`websocket`：WebSocket 承载；`cordis`：挂载 Cordis 插件并生成 Rust 绑定（见 [Cordis](cordis.md)）；`testing`：一致性测试 |
 | `rutis-types` | 放在 `[build-dependencies]`：在 `build.rs` 里为[带标注的 Rust 服务](#在类型上标注-rutisservice)写 TypeScript 声明与 Python 类型 |
+
+本地运行时的稳定入口为 `rutis_host::connect::SpawnPlugin` 和 `rutis_host::languages` 下的五个函数：`node::launcher(package)`、`python::launcher(project)`、`go::launcher(binary, project)`、`swift::launcher(binary, project)`、`bun::launcher(program, package, project)`。[0.19 迁移指南](../migration-0.19.md)也使用这些路径。
 
 rutis-loader 只开用到的语言的 feature，应用只编译、只启动它用到的部分。
 
@@ -105,13 +107,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 按配置装 | 实现 `host::PluginFactory<C>`，`root.plugin_with(factory, config)`：每次装载用 `build` 从当前配置构造插件，返回的 `FiberView` 可以 `update(config)`；依赖写在 `injects()` 里，诊断里的名字是 `name()` |
 | rutis-loader 的行 | `Builtins::register(name, build)`：配置按 `C` 解码，Schema 从 `C` 生成（`C` 是 `serde_json::Value` 时没有）；`register_with(name, \|build, config\| …)`：每个实例各构造一份；`register_raw(name, factory, schema)`：`PluginFactory<serde_json::Value>` |
 | 读服务 | `get::<T>()`；按键 `get_at(&key)`、提供 `provide_at(key, arc)`，键是 `host::Key<T>`（见[按名字依赖](#按名字依赖)）；`require` / `require_at` 是严格读取，在 `DynPlugin` 的 `apply` 里读声明过的依赖 |
+| 等待装载并保留句柄 | 用 `let view = root.plugin(plugin);` 取得句柄，`view.running(limit).await?;` 限时等待插件启动，随后可用 `view.dispose().await?;` 卸载。 |
 | 停下 | `root.shutdown().await` 卸载全部并等清理，不限时（等多久由宿主决定）；`shutdown_with_timeout(limit)` 限制等待，到时的错误写明还没结束的插件和清理（[默认输出](#默认输出)）；单个插件 `view.dispose()`、`view.restart()`、`view.dispose_with_timeout(limit)` |
 | 观察 | `view.state()`、`view.watch()`、`root.diagnostics()`、`root.subscriptions()` |
 
 等一个装上的插件，等的是什么：
 
 - `view.await`（以及 `update`、`restart`）在 fiber 处理完排给它的事（装载、这次更新、这次重启）后返回。`Deps` 没有到齐的插件不装载，停在 `Pending`，`view.await` 照样返回 `Ok(())`，插件并没有运行。
-- 要等到插件运行，看它的状态：`view.watch()` 收到每一次状态变化，等到 `Active`（在运行）或 `Failed`（装载失败，错误在快照的 `error` 里）。依赖缺着时会一直等，用 `tokio::time::timeout` 限制；超时后 `view.state()` 和 `root.diagnostics()` 说明插件在等什么。
+- 要确认启动成功，调用 `view.running(limit).await`。它在 `apply` 完成后成功。启动失败，或所有未满足的依赖都处于 `Missing` 时，它立即返回该行诊断。如果一项服务缺失，另一项的提供者还在装载，它会继续等到状态变化或期限到达。
+- 提供者可能稍后注册时，订阅 `view.watch()`。接收方保留最新快照；根据宿主生命周期等待 `Active`、`Failed` 或 `Disposed`，失败原因在快照中。宿主有期限时用 `tokio::time::timeout`，到期后从 `root.diagnostics()` 查看缺少的服务。
 - 等了 10 秒还在等的插件向错误汇集报告一次：`ErrorKind::StillWaiting` 写明插件和它缺的服务（默认的 sink 打印 `printer: still waiting after 10s for app::Greeting: …`），插件照常继续等。rutis 自己的插件（传输、链路、运行时、加载器）不报，它们在等什么看它们自己的状态。`root.report_waiting_after(Some(时长))` 改这个时间，对整棵树生效，`None` 不报（[依赖诊断](../core-features.md#依赖诊断)）。
 - 装的顺序不影响结果：先装的使用者会等后装的提供者。上面的例子先装提供者，所以 `view.await` 返回时使用者已经在运行。
 
@@ -244,8 +248,13 @@ impl Calendar {
 root.provide(Calendar::new())?;    // 就这些
 ```
 
+用 `rutis-host types <crate-dir> -o rows/services.d.ts` 生成声明，再将 [service-reads.d.ts](../../examples/marked-services/rows/service-reads.d.ts) 复制到同一个 `rows/` 目录。该目录下的 TypeScript 行就能在 `apply(ctx)` 中按生成的服务名读取服务：
+
 ```ts
-const calendar = ctx.use<Services['calendar']>('calendar')
+import type { ServiceReads } from './service-reads.js'
+
+const services: ServiceReads = ctx
+const calendar = services.use('calendar')
 const entry = await calendar.add({ title: 'Standup', startsAt: Date.now() })
 ```
 
@@ -797,6 +806,8 @@ Rust 服务由各语言的行（TypeScript、JavaScript、Python、Go）按名�
 ### 声明
 
 `rutis-host types` 和 `.typescript(…)` 写出的文件包含每个服务类型的接口、每个数据类型的 `type` 别名、`RustError`、各 `<Name>Thrown` 类型，以及按名字列出服务的 `Services`：`ctx.use<Services['calendar']>('calendar')`。它能通过 `tsc --strict`（两个示例都会检查）。写出的文件要提交：Rust 一侧变了，`build.rs` 会改写它；用 `rutis-host types` 的，再运行一次。
+
+[marked-services 示例的读取类型](../../examples/marked-services/rows/service-reads.d.ts)用生成的 `Services` 的键约束 `use` 与 `get`。把 `ctx` 赋给该类型就能推导返回值并检查拼写。对运行时给出的名字继续用 `ctx.use<T>(name)`。
 
 数据类型是 `type` 别名，不是 `interface`（#1289）。TypeScript 不给接口隐式索引签名——声明合并随时可能加字段——所以接口在 `tsc --strict` 下不能赋给带字符串索引签名的递归 data 值（`{ [key: string]: Data }`）：`Index signature for type 'string' is missing`。这样插件就没法把生成的 DTO 作为参数或结果转发给要求 `data` 的接口。代价是数据类型不能再被声明合并扩展：`declare module './services.js' { interface Entry { … } }` 不再给它加字段。需要加字段时在旁边写 `type EntryWithExtra = Entry & { extra: string }`。服务、`RustError` 和 `Services` 仍是接口。
 

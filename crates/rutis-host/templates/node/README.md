@@ -4,7 +4,7 @@ A [rutis](https://github.com/arcships/rutis) plugin.
 
 ```bash
 npm install
-npm test          # unit tests, no host needed
+npm test          # starts rutis-host test
 npx rutis-host dev  # run it in a local host; changes reload it
 ```
 

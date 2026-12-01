@@ -228,18 +228,19 @@ final class Row: @unchecked Sendable {
         // The body runs in this one task and nowhere else: that is the
         // hand-over `Transferred` states.
         let handed = Transferred(body)
-        let task: Task<Void, Never> = Task {
-            do {
-                result.set(.success(try await handed.value()))
-            } catch {
-                result.set(.failure(error))
-            }
-        }
-        let id: Int = lock.withLock {
+        let (id, task) = try lock.withLock {
+            guard !cancelled else { throw CancellationError() }
             nextTask += 1
+            let task = Task {
+                do {
+                    try Task.checkCancellation()
+                    result.set(.success(try await handed.value()))
+                } catch {
+                    result.set(.failure(error))
+                }
+            }
             running[nextTask] = task
-            if cancelled { task.cancel() }
-            return nextTask
+            return (nextTask, task)
         }
         await withTaskCancellationHandler {
             await task.value
@@ -253,6 +254,10 @@ final class Row: @unchecked Sendable {
     /// Runs `body` until the row unloads (ctx.spawn).
     func spawn(_ body: @escaping () async throws -> Void) {
         lock.lock()
+        guard !cancelled else {
+            lock.unlock()
+            return
+        }
         nextTask += 1
         let id = nextTask
         let name = self.name
@@ -266,11 +271,18 @@ final class Row: @unchecked Sendable {
             }
         }
         spawned[id] = task
-        if cancelled { task.cancel() }
         lock.unlock()
         Task {
             await task.value
             self.lock.withLock { _ = self.spawned.removeValue(forKey: id) }
+        }
+    }
+
+    /// Closes admission before taking the tasks that still need cancellation.
+    func beginCancellation() -> [Task<Void, Never>] {
+        lock.withLock {
+            cancelled = true
+            return Array(running.values) + Array(spawned.values)
         }
     }
 
@@ -281,15 +293,13 @@ final class Row: @unchecked Sendable {
     func stop() async {
         let budget = settings.shutdownTimeout
         let started = DispatchTime.now().uptimeNanoseconds
-        let (tasks, waiting): ([Task<Void, Never>], Event?) = lock.withLock {
-            cancelled = true
-            let tasks = Array(running.values) + Array(spawned.values)
-            guard listening > 0 else { return (tasks, nil) }
+        for task in beginCancellation() { task.cancel() }
+        let waiting: Event? = lock.withLock {
+            guard listening > 0 else { return nil }
             let event = Event()
             idle.append(event)
-            return (tasks, event)
+            return event
         }
-        for task in tasks { task.cancel() }
         if let waiting {
             if await !waiting.wait(seconds: budget) {
                 Events.report("rutis: listeners of row \(name) still running after \(Events.seconds(budget))s; unloading anyway", to: settings.log)
@@ -401,10 +411,11 @@ final class Runtime: @unchecked Sendable {
     /// while it offers none; and the version of its offers.
     var servicesOffer: Int?
     var farOffers = 0
-    /// Whether rutis offered `events`: it serves this side a runtime
-    /// session (`host`, `service`, `events` and `rows` come together), and
-    /// an app's own plugins install only from then on.
-    var hosting = false
+    let servicesOnly: Bool
+    /// App plugins can install after a matched services-only greeting or the host's first events offer.
+    private var canInstall: Bool
+    private var waitingForEventsFrom: String?
+    private var missingServices: [String: [String]] = [:]
     /// The services rutis announced to this side, by name: the newest
     /// version it said of each, nil methods once withdrawn (kept so that an
     /// older announcement arriving later does not bring it back).
@@ -416,7 +427,9 @@ final class Runtime: @unchecked Sendable {
     private var outbox: [() -> Void] = []
     private let sendLock = Lock()
 
-    init(_ definitions: [Rutis.Definition], project: String, settings: Events.Settings = Events.Settings(), shelf: Shelf? = nil) {
+    init(_ definitions: [Rutis.Definition], project: String, settings: Events.Settings = Events.Settings(), shelf: Shelf? = nil, servicesOnly: Bool = false) {
+        self.servicesOnly = servicesOnly
+        canInstall = servicesOnly
         self.settings = settings
         self.shelf = shelf
         var byName: [String: Rutis.Definition] = [:]
@@ -667,12 +680,13 @@ final class Runtime: @unchecked Sendable {
         farOffers = version
         let families = offers["families"]?.arrayValue?.compactMap(\.stringValue) ?? []
         let offer = families.contains("services") ? (offers["since"]?["services"]?.int64Value.map(Int.init) ?? 0) : nil
-        if families.contains("events"), !hosting {
-            hosting = true
+        if families.contains("events"), !canInstall {
+            canInstall = true
             reconcile()
         }
         if offer != servicesOffer {
             servicesOffer = offer
+            if offer != nil, !canInstall { reconcile() }
             if offer != nil {
                 for (id, service) in shared.sorted(by: { $0.value.version < $1.value.version }) { announce(id, service) }
             }
@@ -714,16 +728,14 @@ final class Runtime: @unchecked Sendable {
         services[name].map { !$0.unloading } == true || far[name]?.methods != nil || hosts[name] != nil
     }
 
-    /// Installs an app's own plugins once rutis greeted: offers `services`
-    /// (rutis's services come to this side), then, once rutis offers
-    /// `events` (the families its plugins call are there then), each
-    /// plugin, in order, with its configuration, once every service it
-    /// injects is there. A far end that never offers `events` serves no
-    /// runtime session: the plugins have nothing to install into and do not
-    /// install.
+    /// Offers services after greeting and installs eligible plugins as their dependencies become available.
     func install(_ plugins: [(definition: Rutis.Definition, config: Value)]) {
         guard let session else { return }
-        lock.withLock { own = plugins }
+        let peer = session.farGreeting
+        lock.withLock {
+            own = plugins
+            if let peer, peer.capabilities.contains("runtime"), !peer.capabilities.contains("node") { waitingForEventsFrom = peer.endpoint }
+        }
         _ = try? session.send(target: "", method: "link.offers", args: [linkOffers()], sync: false)
         reconcile()
     }
@@ -745,10 +757,11 @@ final class Runtime: @unchecked Sendable {
             return true
         }) else { return }
         while true {
+            var messages: [String] = []
             let next: (Rutis.Definition, Value, Bool)? = lock.withLock {
                 if !closing {
                     for (definition, config) in own {
-                        let ready = hosting && definition.inject.allSatisfy(available)
+                        let ready = canInstall && definition.inject.allSatisfy(available)
                         switch ownStates[definition.name] ?? .waiting {
                         case .waiting where ready:
                             return (definition, config, true)
@@ -761,9 +774,11 @@ final class Runtime: @unchecked Sendable {
                         }
                     }
                 }
+                if !closing { messages = waitDiagnostics() }
                 settling = false
                 return nil
             }
+            messages.forEach(settings.log)
             guard let (definition, config, loading) = next else { return }
             let name = definition.name
             if loading {
@@ -783,6 +798,25 @@ final class Runtime: @unchecked Sendable {
                 lock.withLock { ownStates[name] = .waiting }
             }
         }
+    }
+
+    /// Called under lock after the ready plugins have settled.
+    private func waitDiagnostics() -> [String] {
+        if !servicesOnly {
+            guard !canInstall, servicesOffer != nil, let peer = waitingForEventsFrom else { return [] }
+            waitingForEventsFrom = nil
+            return ["rutis: waiting for \(peer) to provide events (for two apps, enable servicesOnly on both)"]
+        }
+        var messages: [String] = []
+        for (definition, _) in own {
+            let missing = Set(definition.inject.filter { !available($0) }).sorted()
+            if missing.isEmpty {
+                missingServices.removeValue(forKey: definition.name)
+            } else if missingServices.updateValue(missing, forKey: definition.name) != missing {
+                messages.append("rutis: plugin \(definition.name): waiting for \(missing.joined(separator: ", "))")
+            }
+        }
+        return messages
     }
 
     /// A failure of a plugin's registration: fails the row's load, or is
@@ -893,18 +927,12 @@ final class Runtime: @unchecked Sendable {
             return row
         }
         guard let row else { return }
-        // Taken and cleared before awaiting: a cleanup that captures the
-        // row's context would otherwise form Row -> cleanup -> Ctx -> Row,
-        // and the row would outlive its unload even when a cleanup hangs.
-        let steps: [() async throws -> Void] = lock.withLock {
-            let steps = row.steps
-            row.steps = []
-            return steps
-        }
         flush()
         await row.stop()
         var errors: [Error] = []
-        for cleanup in steps.reversed() {
+        // Take one effect at a time. Session expiry can discard those which
+        // have not started, even if the current effect never returns.
+        while let cleanup = lock.withLock({ row.steps.popLast() }) {
             do { try await cleanup() } catch { errors.append(error) }
         }
         // Its cleanups may emit, or register listeners: both stop here (§7.1).
@@ -936,25 +964,61 @@ final class Runtime: @unchecked Sendable {
                        isolate: row.isolate, inject: row.inject, scope: row.scope)
     }
 
+    /// The connection is closing. Release registrations and cancel work for
+    /// every remaining row, including rows whose unload stack never started.
+    private func cancelRemainingRows() {
+        var tasks: [Task<Void, Never>] = []
+        let discarded = lock.withLock {
+            // Keep the old tables alive across unlock. Dropping the last reference
+            // to a plugin object can run a deinit that withdraws a service.
+            let callbacks = rows.values.map { ($0.steps, $0.pending) }
+            let discarded = Transferred((callbacks, rows, byID, services, shared, slots, handles))
+            for row in rows.values {
+                row.unloading = true
+                tasks.append(contentsOf: row.beginCancellation())
+                row.steps = []
+                row.pending = []
+            }
+            rows = [:]
+            byID = [:]
+            services = [:]
+            shared = [:]
+            slots = [:]
+            handles = [:]
+            return discarded
+        }
+        // The deadline has passed. cancel() runs user handlers synchronously;
+        // even the next free worker may be waiting for stop() to return.
+        for task in tasks where !task.isCancelled {
+            DispatchQueue.global().async { task.cancel() }
+        }
+        DispatchQueue.global().async { [discarded = consume discarded] in
+            withExtendedLifetime(discarded) {}
+        }
+    }
+
     /// Unloads every row, latest first. Whether every cleanup finished
     /// within `seconds` (nil: no deadline).
     @discardableResult
     func dispose(within seconds: Double? = nil) async -> Bool {
+        let deadline = seconds.map { DispatchTime.now() + max(0, $0) }
         let ordered = lock.withLock { rows.values.sorted { $0.order < $1.order } }
-        for row in ordered.reversed() {
+        func startUnload(_ key: String) -> Event {
             let done = Event()
             Task.detached { [self] in
-                try? await unload(row.key)
+                try? await unload(key)
                 done.fire()
             }
-            if let seconds {
-                if await !done.wait(seconds: seconds) {
-                    settings.log("rutis: gave up the cleanups of row \(row.name) and those after it: they did not finish within \(Events.seconds(seconds))s")
-                    return false
-                }
-            } else {
-                await done.wait()
+            return done
+        }
+        for row in ordered.reversed() {
+            if let deadline, let seconds {
+                if DispatchTime.now() < deadline, await startUnload(row.key).wait(until: deadline) { continue }
+                cancelRemainingRows()
+                settings.log("rutis: gave up the cleanups of row \(row.name) and those after it: they did not finish within \(Events.seconds(seconds))s")
+                return false
             }
+            await startUnload(row.key).wait()
         }
         return true
     }

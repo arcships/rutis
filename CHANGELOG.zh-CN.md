@@ -4,8 +4,15 @@
 
 rutis 的所有包用同一个版本号。每个版本的完整说明在 [docs/releases](docs/releases)，中英两份；[GitHub 发布页](https://github.com/arcships/rutis/releases)上是同样的说明。跨次版本升级前，先看那个版本的迁移指南（说明里有链接）。
 
+## 尚未发布
+
+Swift App 停机按装载逆序清理，所有插件共用 `shutdownTimeout`。多个慢清理需要更长时间的应用可以调高该预算。[#1485](https://github.com/arcships/rutis/issues/1485)
+
+## 已发布版本
+
 | 版本 | 日期 | 变化 | 说明 |
 | --- | --- | --- | --- |
+| 0.25.1 | 2026-12-01 | Swift/Kotlin 双 App 纯服务互调，修复 Rust 宿主死锁与 npm 启动器停机问题，修正插件模板和指南 | [English](docs/releases/0.25.1.en.md) · [中文](docs/releases/0.25.1.md) |
 | 0.25.0 | 2026-11-30 | 移动 SDK 增加 custom link 入口：`RutisApp(link:)`、公开 `RutisChannel`/`RutisLink`，准入留在 link，通道 `maxMessage` 与会话 `maxTransfer` 分开；16/17 MiB `chunked` 已用真实 Node 对端验收。另有：可选事件 mode 目录、单行卸载预算、托管 timer、动态等待诊断、`sessions.open` 的 `maxMessage`。additive/opt-in，不需要迁移 | [中文](docs/releases/0.25.0.md) · [English](docs/releases/0.25.0.en.md) |
 | 0.23.0 | 2026-11-20 | 会话协议升到 5：取消由被调方恰好结算一次（`ack`），异步调用用 `awaited` 说明结果会不会被等待，0.22 及更早的端在握手时被拒，同一部署一起升级；插件 API 3 与 `rutis.json` 的 `format` 1 不变。事件与 loader 修了行结束、卸载期间的撤表与投递顺序；事件热路径、`instance_rows` 与实例创建做了性能改造（1000 个实例创建 16.47 s → 5.69 s、关闭 10.85 s → 1.44 s）；宿主可用 `UndeclaredPolicy` 拒绝或限定运行时未声明的服务名；形式化证据补上 Kani 11 个 harness 的结论、Swift 6 严格并发与 Kotlin Fray。**不兼容**：会话协议 5，所有端一起升级 | [中文](docs/releases/0.23.0.md) · [English](docs/releases/0.23.0.en.md) |
 | 0.22.0 | 2026-11-17 | 本版并入形式化覆盖：现行会话协议规格与 1825 行规则追踪表、7 个 TLA+ 模型目录与四个 crate 的 63 个 shuttle 模型（内核 27、`rutis-bridge` 30、`rutis-host` 3、`rutis-loader` 3）按本版对账，其中 `rutis-host`、`rutis-loader` 的 6 个不在任何 workflow 里跑；事件监听者的关闭接纳在子树关闭时发布永久 marker，`Entry::live` 不再每次调用遍历祖先链；修了一批关闭、撤下、心跳与未知字段的边界。**不兼容**：`filter` 的谓词必须同步回答、行开始卸载后 `ctx.provide` 被拒、Kotlin/Swift 不再忽略未知字段 | [中文](docs/releases/0.22.0.md) · [English](docs/releases/0.22.0.en.md) |

@@ -177,7 +177,7 @@ rutis-host: reloaded rutis.json (1 row changed)
 ```
 
 - `rows`：每个要运行的插件一行；`id` 是行的名字，`name` 是插件（npm 包名、`py:<入口点>` 等，见 [rows](#rows)），按需加上 `config`。
-- `runtimes`：行用到的每个运行时写一个，空对象就是默认设置。npm 包名不会让宿主推断出 Node，不写 `runtimes.node` 时这一行报 `greeter: unresolved: no plugin named "greeter"`（`check` 接着提示 `install it where its runtime finds it (a runtime under runtimes), or correct the row's name`），不说缺的是 `runtimes.node`：npm 包的行这样失败时，先看 `runtimes` 里有没有 `node`；`py:` 行没写 `runtimes.py` 时按默认设置启用并告警（见 [runtimes](#runtimes)）。
+- `runtimes` 声明各行使用的运行时，空对象表示采用默认设置。npm 包需要配置 `"runtimes": { "node": {} }` 并安装到该 Node 项目。缺少声明时，`run` 输出 `greeter: unresolved: no plugin named "greeter"`，`run` 和 `check` 都会提示如何声明 Node。`py:` 行没有声明 `runtimes.py` 时会按默认设置启用并告警。见 [runtimes](#runtimes)。
 - `format`（默认 `1`）和 `installed`（`add` 的记录）可以不写；其余字段见 [rutis.json](#rutisjson)。
 
 ## 安装
@@ -518,7 +518,7 @@ Unix 上，`rutis-host` 启动时就被忽略的信号（比如用 `nohup` 启�
 `run` 运行时可以改 `rutis.json`，不用重启宿主（`dev` 用同样的方式重新读 `rutis.dev.json`，见 [用 dev 开发插件](#用-dev-开发插件)）：
 
 - Unix 上给 `rutis-host` 发 SIGUSR1，它重新读一次文件。systemd 里写 `ExecReload=/bin/kill -USR1 $MAINPID`，`systemctl reload` 就会触发。SIGHUP 仍是终止信号（终端关闭时宿主随之停止），不用来重新读配置。
-- 用 npm 安装时，启动的进程（`npx rutis-host run`，也就是 systemd 的 `MAINPID`）是启动器 `bin/rutis-host.mjs`，由它运行 `rutis-host` 二进制。Unix 上它把 SIGUSR1 和 SIGTERM 转发给二进制，所以上面的重新读取和停止都和直接运行二进制一样（SIGUSR1 也不会让 Node 打开调试端口）。SIGINT 和 SIGHUP 它不转发：终端把这两个信号发给整个进程组，二进制自己也会收到，转发会让它收到两次。所以单独发给启动器的 SIGINT（`kill -INT <启动器的 pid>`）不起作用；脚本要停止它时发 SIGTERM，或者把 SIGINT 发给整个进程组。
+- 在 Unix 上直接运行 `./node_modules/.bin/rutis-host run` 可取得 npm 启动器的 PID。向该 PID 发 SIGUSR1 可重读配置，发 SIGTERM 可停止。单次 SIGTERM 发给启动器 PID 或整个进程组，宿主都会等待清理。清理期间再次发送会让宿主以 2 退出。终端的 Ctrl-C（SIGINT）发给整个进程组。使用 `npx rutis-host run` 时，外层 PID 属于 npm，退出状态还取决于 npm 启动命令所用的 shell。进程管理器要取得宿主退出码时，请使用项目的 `.bin` 入口或原生二进制。也可用 `--watch-config` 在文件改动时重读。
 - 加上 `--watch-config`（默认关闭），文件内容变了就重新读：在内容变化后、连续 500 毫秒不再变化时读一次，内容和上次读到的相同时不读，文件暂时不存在（编辑器先删后建）不算变化。Windows 上没有 SIGUSR1，这是唯一的方式；Kubernetes 更新 ConfigMap 时改的是挂载的文件，也用它。
 
 两种方式走同一个重新读取，全有或全无：

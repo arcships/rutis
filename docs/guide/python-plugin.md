@@ -17,7 +17,7 @@ uv run python -m unittest discover -s tests
 | 文件 | 作用 |
 | --- | --- |
 | `src/greeter/__init__.py` | 插件本身 |
-| `tests/test_plugin.py` | 测试，不需要宿主 |
+| `tests/test_plugin.py` | 测试会启动开发依赖中的 `rutis-host test` |
 | `rutis.dev.json` | 本地运行时的行（第 7 步） |
 | `pyproject.toml` | 依赖 `rutis`；开发依赖 `rutis-host`；入口点 `rutis.plugins` |
 | `.github/workflows/publish.yml` | 打 `v*` tag 时测试并发布到 PyPI（第 8 步） |
@@ -35,7 +35,7 @@ uv run python -m unittest discover -s tests
 from rutis import define_plugin
 
 
-class Greeter:
+class GreeterService:
     def __init__(self, greeting: str) -> None:
         self.greeting = greeting
 
@@ -45,7 +45,7 @@ class Greeter:
 
 def apply(ctx, config):
     # config has the schema's default when the row leaves greeting out.
-    ctx.provide("greeter", Greeter(config["greeting"]))
+    ctx.provide("greeter", GreeterService(config["greeting"]))
 
 
 plugin = define_plugin(
@@ -55,7 +55,7 @@ plugin = define_plugin(
     inject=[],
     # The services it provides, so a host knows them before the plugin runs:
     # the class's public methods.
-    provides={"greeter": Greeter},
+    provides={"greeter": GreeterService},
     # The JSON Schema of its config (step 4).
     config={"type": "object", "properties": {"greeting": {"type": "string", "default": "Hello"}}},
 )
@@ -125,7 +125,7 @@ class Greeter:
 
     async def hello(self, name: str) -> str:
         word = await self.translate.text(self.greeting)
-        self.ctx.emit("greeter/greeted", name)
+        await self.ctx.parallel("greeter/greeted", name)
         return f"{word}, {name}!"
 
     async def count(self) -> int:
@@ -150,7 +150,7 @@ plugin = define_plugin(
 )
 ```
 
-`ctx.emit(name, *args)` 发出事件，立即返回，不等监听器。`ctx.on(name, listener)` 监听事件，什么都不用声明：发出方是同一个插件、别的插件、别的语言的插件还是宿主，都一样收到。插件停下时它的监听器自动撤掉。其余发出方式见 [插件 API：事件](plugin-api.md#事件)。
+示例用 `await ctx.parallel(...)` 等待计数器与测试监听器执行完毕，再从 `hello` 返回。`ctx.emit(name, *args)` 发出事件，立即返回，不等监听器。`ctx.on(name, listener)` 监听事件，什么都不用声明：发出方是同一个插件、别的插件、别的语言的插件还是宿主，都一样收到。插件停下时它的监听器自动撤掉。其余发出方式见 [插件 API：事件](plugin-api.md#事件)。
 
 ## 6. 测试
 
@@ -178,7 +178,7 @@ class Plugin(unittest.TestCase):
                 greeted = []
                 t.on("greeter/greeted", greeted.append)
                 self.assertEqual(await t.service("greeter").hello("Ada"), "Salut, Ada!")
-                # 测试也能发出；parallel 等全部监听器做完，之前的 emit 也已送到
+                # 两次分发各自等待自己的监听器完成。
                 await t.parallel("greeter/greeted", "Bo")
                 self.assertEqual(greeted, ["Ada", "Bo"])
                 self.assertEqual(await t.service("greeter").count(), 2)

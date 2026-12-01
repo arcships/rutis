@@ -4,6 +4,7 @@
 // projects that have none of their own.
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { Socket } from 'node:net'
 import { constants } from 'node:os'
 import { dirname } from 'node:path'
 
@@ -31,25 +32,50 @@ if (args.includes('--channel') && handed) {
   while (stdio.length < fd) stdio.push('ignore')
   stdio[fd] = fd
 }
-// A terminal sends Ctrl-C (SIGINT) and its hang-up (SIGHUP) to the whole
-// process group, and Windows sends its console events to every process on
-// the console: rutis-host gets them itself. Forwarded too, one Ctrl-C would
-// reach it twice, and a second signal ends it before its cleanups (#267);
-// on Windows, child.kill ends the process outright. Those only keep this
-// launcher waiting for rutis-host to stop. What a service manager sends to
-// the main process alone, which is this launcher, is forwarded: SIGTERM,
-// and SIGUSR1, which makes rutis-host read its configuration again
-// (`ExecReload=/bin/kill -USR1 $MAINPID`) and, handled here, does not open
-// Node's debugger (#664). Register the listeners before spawning so a fast
-// child cannot become ready and trigger SIGUSR1 before Node's built-in
-// SIGUSR1 debugger handler is replaced.
-const shared = process.platform === 'win32' ? ['SIGINT', 'SIGBREAK', 'SIGHUP'] : ['SIGINT', 'SIGHUP']
-const forwarded = process.platform === 'win32' ? [] : ['SIGTERM', 'SIGUSR1']
+// The Unix host receives terminal signals directly. A service manager may
+// also signal just this PID. Give supervised commands a separate, ordered
+// stream for TERM notifications so a group TERM can be recognized on both
+// paths. Leave numbered descriptors handed in by test drivers in place.
+const unix = process.platform !== 'win32'
+const supervise = unix && ['run', 'dev', 'test'].includes(args[0])
+// npm uses the same signal forwarder for exec, run and lifecycle scripts.
+const viaNpm = supervise && env.npm_command && env.npm_lifecycle_event
+const npmGroup = viaNpm && require.resolve(`@arcships/rutis-host-${platform}/bin/npm-signal-group.node`)
+delete env.RUTIS_LAUNCHER_TERM_FD
+let termFd
+if (supervise) {
+  termFd = stdio.length
+  env.RUTIS_LAUNCHER_TERM_FD = String(termFd)
+  stdio.push('pipe')
+}
+const shared = unix ? ['SIGINT', 'SIGHUP'] : ['SIGINT', 'SIGBREAK', 'SIGHUP']
 let child
+let npmForwarder
 for (const signal of shared) process.on(signal, () => {})
-for (const signal of forwarded) process.on(signal, () => child?.kill(signal))
+if (unix) {
+  process.on('SIGUSR1', () => child?.kill('SIGUSR1'))
+  process.on('SIGTERM', () => {
+    if (supervise) child?.stdio[termFd]?.write('T')
+    else child?.kill('SIGTERM')
+  })
+}
 child = spawn(binary, args, { stdio, env })
+if (npmGroup) {
+  // The host keeps the original terminal group. Only the npm forwarder moves.
+  try {
+    npmForwarder = require(npmGroup)
+    const notifications = new Socket({ fd: npmForwarder.fd, readable: true, writable: false })
+    notifications.pipe(child.stdio[termFd])
+  } catch (error) {
+    child.kill('SIGTERM')
+    throw error
+  }
+}
+if (supervise) child.stdio[termFd].on('error', error => {
+  if (error.code !== 'EPIPE' && error.code !== 'ECONNRESET') throw error
+})
 child.on('exit', (code, signal) => {
+  npmForwarder?.restore()
   if (signal === 'SIGUSR1') {
     // Ended by it (a command that does not read it): Node's own SIGUSR1
     // would open its debugger instead of ending, so end as a shell says.

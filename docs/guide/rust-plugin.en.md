@@ -13,6 +13,7 @@ The whole guide builds one plugin, `greeter`: it provides the service `Greeter` 
 cargo new --lib greeter
 cd greeter
 cargo add rutis serde --features serde/derive
+cargo add --dev serde_json
 cargo add --dev tokio --features macros,rt-multi-thread
 cargo test
 ```
@@ -465,14 +466,14 @@ $ cargo run --example host
 Bonjour, Ada!
 ```
 
-- The host decides which plugins to mount and when: `root.plugin(plugin)` mounts one, `.await` on the returned handle waits for its mount to be handled, `dispose()` unmounts it, `root.shutdown()` unmounts them all.
+- Awaiting `root.plugin(plugin)` consumes the handle. To unload that plugin later, keep `let view = root.plugin(plugin);`, wait with `view.running(limit).await?;`, then call `view.dispose().await?;`. `root.shutdown().await?` unloads all plugins.
 - The order does not matter: mounted first, `greeter` waits, and runs `apply` once `Translate` appears. Above, the fake `Translate` is mounted first, so `greeter` is usable as soon as it is mounted.
 - After changing the plugin's code, run `cargo run --example host` again: a Rust plugin is compiled with its host, and is not reloaded while running.
 - A host can also mount plugins in other languages from `rutis.json` with rutis-loader, calling each other with the Rust plugins on the same event bus: see [embed rutis in a Rust application](rust-host.en.md#runtime-and-loader).
 
 ## 8. Publish
 
-Publish to crates.io: add `description` and `license` to `Cargo.toml` (crates.io requires them); the package name is global on crates.io, for example `your-name-greeter`. The dependency range is `rutis = "0.25"`, that is `>=0.25.0, <0.24.0`: a 0.x minor release of rutis may make incompatible changes.
+Publish to crates.io: add `description` and `license` to `Cargo.toml` (crates.io requires them); the package name is global on crates.io, for example `your-name-greeter`. The dependency range is `rutis = "0.25"`, that is `>=0.25.0, <0.26.0`: a 0.x minor release of rutis may make incompatible changes.
 
 ```toml
 [package]
@@ -490,6 +491,7 @@ rutis = "0.25"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

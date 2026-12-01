@@ -40,6 +40,85 @@ struct UnloadOrderTests {
                                exports: [:], isolate: [:], inject: [], scope: [])
     }
 
+    func expiryReleasesARegistrationWhoseDeinitWithdrawsTheService() async throws {
+        final class Registration {
+            let withdraw: () -> Void
+            init(_ withdraw: @escaping () -> Void) { self.withdraw = withdraw }
+            deinit { withdraw() }
+        }
+
+        let withdrawn = Event()
+        let ran = Event()
+        let stopReturned = DispatchGroup()
+        stopReturned.enter()
+        let plugin = Rutis.define(Plugin(name: "owner") { ctx in
+            let withdraw = ctx.provide("tally", Counter(2))
+            let registration = Registration {
+                withdraw()
+                stopReturned.wait()
+                withdrawn.fire()
+            }
+            ctx.effect { withExtendedLifetime(registration) { ran.fire() } }
+        })
+        let runtime = Self.runtime(log: { _ in })
+        try await Self.load(runtime, "owner", plugin)
+        let returned = Event()
+        Task.detached {
+            _ = await runtime.dispose(within: 0)
+            returned.fire()
+        }
+        // The destructor reenters the runtime lock. Guard the test itself against deadlock.
+        let stopped = await returned.wait(seconds: hangGuardSeconds)
+        stopReturned.leave()
+        XCTAssertTrue(stopped, "disposal deadlocked releasing the registration")
+        guard stopped else { return }
+        let released = await withdrawn.wait(seconds: hangGuardSeconds)
+        XCTAssertTrue(released, "the discarded effect still holds the registration")
+        XCTAssertFalse(ran.isSet)
+    }
+
+    func expiryReturnsWhileConcurrentCancellationHandlersWaitForStop() async throws {
+        let count = 96
+        let started = DispatchGroup()
+        let handlers = DispatchGroup()
+        let stopReturned = DispatchGroup()
+        stopReturned.enter()
+        let plugin = Rutis.define(Plugin(name: "workers") { ctx in
+            for _ in 0..<count {
+                started.enter()
+                handlers.enter()
+                ctx.spawn {
+                    await withTaskCancellationHandler {
+                        started.leave()
+                        await Event().wait()
+                    } onCancel: {
+                        stopReturned.wait()
+                        handlers.leave()
+                    }
+                }
+            }
+        })
+        let runtime = Self.runtime(log: { _ in })
+        try await Self.load(runtime, "workers", plugin)
+        let ready = Event()
+        started.notify(queue: .global()) { ready.fire() }
+        let installed = await ready.wait(seconds: hangGuardSeconds)
+        XCTAssertTrue(installed)
+
+        let returned = Event()
+        Task.detached {
+            _ = await runtime.dispose(within: 0)
+            returned.fire()
+        }
+        let stopped = await returned.wait(seconds: hangGuardSeconds)
+        stopReturned.leave()
+        XCTAssertTrue(stopped, "expired disposal waited for workers blocked by cancellation handlers")
+        let finished = Event()
+        handlers.notify(queue: .global()) { finished.fire() }
+        let cancelled = await finished.wait(seconds: hangGuardSeconds)
+        XCTAssertTrue(cancelled, "every task must still receive cancellation")
+    }
+
     /// A cleanup registered after `provide` reads the service; one registered
     /// before runs after the withdrawal and no longer counts it as its own.
     func aCleanupRegisteredAfterProvideReadsIt() async throws {

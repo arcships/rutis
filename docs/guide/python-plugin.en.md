@@ -17,7 +17,7 @@ The project:
 | File | What it is |
 | --- | --- |
 | `src/greeter/__init__.py` | The plugin |
-| `tests/test_plugin.py` | Its tests, which need no host |
+| `tests/test_plugin.py` | Tests start the dev dependency `rutis-host test` |
 | `rutis.dev.json` | The rows of a local run (step 7) |
 | `pyproject.toml` | Depends on `rutis`; dev dependency `rutis-host`; entry point `rutis.plugins` |
 | `.github/workflows/publish.yml` | Tests and publishes to PyPI on a `v*` tag (step 8) |
@@ -35,7 +35,7 @@ The generated `src/greeter/__init__.py`:
 from rutis import define_plugin
 
 
-class Greeter:
+class GreeterService:
     def __init__(self, greeting: str) -> None:
         self.greeting = greeting
 
@@ -45,7 +45,7 @@ class Greeter:
 
 def apply(ctx, config):
     # config has the schema's default when the row leaves greeting out.
-    ctx.provide("greeter", Greeter(config["greeting"]))
+    ctx.provide("greeter", GreeterService(config["greeting"]))
 
 
 plugin = define_plugin(
@@ -55,7 +55,7 @@ plugin = define_plugin(
     inject=[],
     # The services it provides, so a host knows them before the plugin runs:
     # the class's public methods.
-    provides={"greeter": Greeter},
+    provides={"greeter": GreeterService},
     # The JSON Schema of its config (step 4).
     config={"type": "object", "properties": {"greeting": {"type": "string", "default": "Hello"}}},
 )
@@ -125,7 +125,7 @@ class Greeter:
 
     async def hello(self, name: str) -> str:
         word = await self.translate.text(self.greeting)
-        self.ctx.emit("greeter/greeted", name)
+        await self.ctx.parallel("greeter/greeted", name)
         return f"{word}, {name}!"
 
     async def count(self) -> int:
@@ -150,7 +150,7 @@ plugin = define_plugin(
 )
 ```
 
-`ctx.emit(name, *args)` emits an event and returns at once, without waiting for the listeners. `ctx.on(name, listener)` listens to one, with nothing to declare: it hears the event alike whether this plugin, another plugin, a plugin in another language or the host emits it. The plugin's listeners go when it stops. The other ways to emit: [Plugin API: events](plugin-api.en.md#events).
+The example uses `await ctx.parallel(...)` so the counter and the test listener finish before `hello` returns. `ctx.emit(name, *args)` emits an event and returns at once, without waiting for the listeners. `ctx.on(name, listener)` listens to one, with nothing to declare: it hears the event alike whether this plugin, another plugin, a plugin in another language or the host emits it. The plugin's listeners go when it stops. The other ways to emit: [Plugin API: events](plugin-api.en.md#events).
 
 ## 6. Test
 
@@ -178,7 +178,7 @@ class Plugin(unittest.TestCase):
                 greeted = []
                 t.on("greeter/greeted", greeted.append)
                 self.assertEqual(await t.service("greeter").hello("Ada"), "Salut, Ada!")
-                # The test can emit too; parallel waits for every listener, by then the emit before it has arrived
+                # Both dispatches wait for their own listeners.
                 await t.parallel("greeter/greeted", "Bo")
                 self.assertEqual(greeted, ["Ada", "Bo"])
                 self.assertEqual(await t.service("greeter").count(), 2)

@@ -3,7 +3,7 @@
 // e.g. linux x64 target/x86_64-unknown-linux-gnu/release/rutis-host dist/linux-x64
 // The binary is bin/rutis-host in it (bin/rutis-host.exe for win32).
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const [platform, arch, binary, out] = process.argv.slice(2)
 if (!out) throw new Error('usage: platform-package.mjs <platform> <arch> <binary> <out dir>')
@@ -12,6 +12,9 @@ mkdirSync(join(out, 'bin'), { recursive: true })
 const file = platform === 'win32' ? 'rutis-host.exe' : 'rutis-host'
 copyFileSync(binary, join(out, 'bin', file))
 chmodSync(join(out, 'bin', file), 0o755)
+if (platform !== 'win32') {
+  copyFileSync(join(dirname(binary), 'npm-signal-group.node'), join(out, 'bin', 'npm-signal-group.node'))
+}
 writeFileSync(join(out, 'package.json'), JSON.stringify({
   name: `@arcships/rutis-host-${platform}-${arch}`,
   version: host.version,

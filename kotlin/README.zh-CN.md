@@ -4,7 +4,7 @@
 
 用 Kotlin 写 [rutis](https://github.com/arcships/rutis) 插件。SDK（`kotlin/rutis`，Maven 坐标 `io.github.arcships:rutis`、`io.github.arcships:rutis-ksp` 与测试工具 `io.github.arcships:rutis-testing`，随 rutis 发布线）是 Kotlin Multiplatform 库，两个 target：**android**，供托管插件的 Android 应用（K-P2 阶段）；**jvm**，在桌面上运行同一份代码：一致性测试与测试入口 `Rutis.serve`。设计：[docs/design-android-runtime-2026-10-12.md](../docs/design-android-runtime-2026-10-12.md)。
 
-状态：K-P2。插件、服务、值、错误与统一事件在两个 target 上可用，与其他运行时过同样的一致性套件；应用用 `RutisApp` 接入 rutis（WebSocket 拨出与监听），在 Android 模拟器上测过（含 R8 的 release 构建）。0.25.0 通过下方的 Gradle 源码构建使用。
+状态：K-P2。插件、服务、值、错误与统一事件在两个 target 上可用，与其他运行时过同样的一致性套件；应用用 `RutisApp` 接入 rutis（WebSocket 拨出与监听），在 Android 模拟器上测过（含 R8 的 release 构建）。0.25.1 通过下方的 Gradle 源码构建使用。
 
 ```kotlin
 import arcships.rutis.*

@@ -14,6 +14,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
@@ -78,6 +79,7 @@ class AppTest {
         server: WebSocketServer,
         id: String,
         told: MutableList<Pair<String, Map<*, *>>>,
+        servicesOnly: Boolean? = null,
         refuse: (String, Map<*, *>) -> Unit = { _, _ -> },
     ): Peer {
         val connection = server.accepted.poll(10, TimeUnit.SECONDS)!!
@@ -90,7 +92,7 @@ class AppTest {
                     refuse(method, fields)
                     null
                 },
-                endpoint = Endpoint("test", id),
+                endpoint = Endpoint("test", id, listOf("runtime"), servicesOnly = servicesOnly),
             ),
         )
         host.start()
@@ -106,6 +108,119 @@ class AppTest {
     /** What the host was told by `method`, in the order of the frames' versions (each call is served on a thread of its own). */
     private fun List<Pair<String, Map<*, *>>>.of(method: String) =
         toList().filter { it.first == method }.map { it.second }.sortedBy { it.text("version")?.toLong() ?: 0 }
+
+    @Test
+    fun servicesOnlyListenerAcceptsANewSessionAfterAMismatch() {
+        val lines = CopyOnWriteArrayList<String>()
+        val calls = CopyOnWriteArrayList<AppSayer>()
+        val echo = Rutis.define<Rutis.NoConfig>(name = "echo") { ctx, _ -> ctx.provide("hello", AppGreeting("hi")) }
+        val probe = Rutis.define<Rutis.NoConfig>(name = "probe", inject = listOf("hello")) { ctx, _ ->
+            calls.add(ctx.use<AppSayer>("hello"))
+        }
+        val listener = RutisApp(plugins = listOf(echo), listen = "ws://127.0.0.1:0/rutis",
+            id = "pad", token = "secret", servicesOnly = true, log = { lines.add(it) })
+        listener.start()
+        closing.add(AutoCloseable { listener.stop() })
+        until("listening address") { lines.any { it.startsWith("listening on ") } }
+        val address = lines.first { it.startsWith("listening on ") }.substringAfter("listening on ")
+        val ordinary = RutisApp(plugins = listOf(probe), connect = address, id = "phone", token = "secret", log = { lines.add(it) })
+        ordinary.start()
+        closing.add(AutoCloseable { ordinary.stop() })
+        val mismatch = "refused: incompatible (servicesOnly settings differ with "
+        val remedy = ": enable it on both apps with updated SDKs, or use the default for a host)"
+        until("both refusal messages") { "${mismatch}phone${remedy}; listening" in lines && "${mismatch}pad${remedy}; stopping" in lines }
+        assertTrue(calls.isEmpty())
+        val dial = RutisApp(plugins = listOf(probe), connect = address, id = "phone", token = "secret", servicesOnly = true)
+        closing.add(AutoCloseable { dial.stop() })
+        for (run in 1..2) {
+            dial.start()
+            until("a consumer for connection $run") { calls.size == run }
+            assertEquals("hi", runBlocking { calls.last().say() })
+            if (run == 2) kotlin.test.assertFails { runBlocking { calls.first().say() } }
+            dial.stop()
+        }
+    }
+
+    @Test
+    fun servicesOnlyInstallsBeforeTheOfferAndBuffersTheExport() {
+        val server = server()
+        val reported = CopyOnWriteArrayList<String>()
+        val previous = Report.replace { reported.add(it) }
+        closing.add(AutoCloseable { Report.replace(previous) })
+        val lines = CopyOnWriteArrayList<String>()
+        val watch = Rutis.define<Rutis.NoConfig>(name = "watch") { ctx, _ ->
+            ctx.effect { lines.add("watch cleaned up") }
+            ctx.on("tick") { _ -> null }
+        }
+        val echo = Rutis.define<Rutis.NoConfig>(name = "echo") { ctx, _ ->
+            ctx.provide("hello", AppGreeting("hi"))
+            lines.add("echo installed")
+        }
+        val local = Rutis.define<Rutis.NoConfig>(name = "local", inject = listOf("hello")) { ctx, _ ->
+            lines.add(ctx.use<AppSayer>("hello").say())
+            val error = assertFailsWith<RutisException> { ctx.emit("tick") }
+            lines.add(Report.failure(error))
+        }
+        val probe = Rutis.define<Rutis.NoConfig>(name = "probe", inject = listOf("z", "a")) { _, _ -> lines.add("probe installed") }
+        val app = RutisApp(plugins = listOf(watch, local, echo, probe), connect = server.address,
+            id = "pad", token = "secret", servicesOnly = true, log = {})
+        app.start()
+        closing.add(AutoCloseable { app.stop() })
+        val told = CopyOnWriteArrayList<Pair<String, Map<*, *>>>()
+        val peer = host(server, "pad", told, servicesOnly = true)
+        val waiting = "rutis: plugin probe: waiting for a, z"
+        until("the local consumer and the missing dependencies") { waiting in reported }
+        assertEquals(listOf("watch cleaned up", "echo installed", "hi", "BindingError: event tick needs a host that provides events"), lines.toList())
+        assertTrue("rutis: plugin watch: BindingError: event tick needs a host that provides events" in reported)
+        assertTrue(told.of("events.on").isEmpty())
+        assertTrue(told.of("services.announce").isEmpty())
+        peer.offer(1, listOf("services"))
+        until("the buffered export") { told.of("services.announce").size == 1 }
+        val announcement = told.of("services.announce").single()
+        assertEquals("hello", announcement.text("name"))
+        val say = (announcement["service"] as Map<*, *>)["say"] as RemoteFunction
+        assertEquals(JsonPrimitive("hi"), runBlocking { peer.callFunctionSuspend(say, emptyList(), sync = false) })
+        assertEquals(1, reported.count { it == waiting })
+    }
+
+    @Test
+    fun servicesOnlyStopCleansUpWhenThePeerCannotAnswerTheWithdrawal() {
+        val server = server()
+        val cleaned = CountDownLatch(1)
+        val reply = CountDownLatch(1)
+        val plugin = Rutis.define<Rutis.NoConfig>(name = "echo") { ctx, _ ->
+            ctx.provide("hello", AppGreeting("hi"))
+            ctx.effect { cleaned.countDown() }
+        }
+        val app = RutisApp(plugins = listOf(plugin), connect = server.address, id = "pad", token = "secret", servicesOnly = true)
+        app.start()
+        closing.add(AutoCloseable { reply.countDown(); app.stop() })
+        val told = CopyOnWriteArrayList<Pair<String, Map<*, *>>>()
+        val peer = host(server, "pad", told, servicesOnly = true) { method, _ ->
+            if (method == "services.withdraw") reply.await(10, TimeUnit.SECONDS)
+        }
+        peer.offer(1, listOf("services"))
+        until("the export") { told.of("services.announce").size == 1 }
+        app.stop()
+        assertTrue(cleaned.await(2, TimeUnit.SECONDS), "local cleanup waited for a reply from the departing peer")
+        until("the withdrawal") { told.of("services.withdraw").size == 1 }
+    }
+
+    @Test
+    fun servicesOnlyRefusesAnOrdinaryGreetingBeforeInstalling() {
+        val server = server()
+        val lines = CopyOnWriteArrayList<String>()
+        val plugin = Rutis.define<Rutis.NoConfig>(name = "probe") { _, _ -> lines.add("installed") }
+        val app = RutisApp(plugins = listOf(plugin), connect = server.address, id = "pad", token = "secret",
+            servicesOnly = true, log = { lines.add(it) })
+        app.start()
+        closing.add(AutoCloseable { app.stop() })
+        val channel = server.accepted.poll(10, TimeUnit.SECONDS)!!
+        Peer(channel, Options(endpoint = Endpoint("test", "pad"))).start()
+        until("a terminal configuration error") { lines.any { it.endsWith("); stopping") } }
+        assertTrue("refused: incompatible (servicesOnly settings differ with test: enable it on both apps with updated SDKs, or use the default for a host); stopping" in lines)
+        assertTrue("installed" !in lines)
+    }
 
     @Test
     fun aConfigurationOfAnotherTypeOrOfNoPluginIsRefused() {
@@ -167,7 +282,7 @@ class AppTest {
         // clock: weak-negative — nothing is installed before events are provided
         Thread.sleep(100)
         assertEquals(emptyList(), lines.toList(), "nothing installed before rutis offers events")
-        assertEquals(emptyList(), reported.toList())
+        assertEquals(listOf("rutis: waiting for test to provide events (for two apps, enable servicesOnly on both)"), reported.toList())
         assertEquals(0, told.of("events.on").size)
 
         events.set(true)
@@ -175,7 +290,7 @@ class AppTest {
         until("first and second: $lines") { lines.any { it.startsWith("second") } }
         assertEquals(listOf("first metric", "second hello metric"), lines.toList(), "third waits for clock")
         assertEquals(listOf("first/ping"), told.of("events.on").map { it.text("name") })
-        assertEquals(listOf("rutis: plugin failing: IllegalStateException: no contacts"), reported.toList())
+        assertEquals(listOf("rutis: plugin failing: IllegalStateException: no contacts"), reported.filter { it.startsWith("rutis: plugin") })
         until("two announcements: $told") { told.of("services.announce").size == 2 }
         val announced = told.of("services.announce")
         assertEquals(listOf("units", "greeting"), announced.map { it.text("name") })

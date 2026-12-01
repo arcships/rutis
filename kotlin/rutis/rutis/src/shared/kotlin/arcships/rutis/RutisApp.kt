@@ -49,7 +49,7 @@ sealed interface RutisState {
     /** Connecting, or waiting to connect again; `retrying` is the last failure, if any. */
     data class Connecting(val retrying: String? = null) : RutisState
 
-    /** rutis is connected: the plugins are installed, and rutis uses them. */
+    /** rutis is connected: the session greeting and app mode checks have completed. */
     data class Connected(val address: String) : RutisState
 }
 
@@ -113,6 +113,7 @@ class RutisApp internal constructor(
     private val link: RutisLink? = null,
     /** The session's reassembly/transfer cap for a custom link; null reads RUTIS_MAX_TRANSFER or 256 MiB. */
     private val maxTransfer: Long? = null,
+    servicesOnly: Boolean = false,
 ) {
     constructor(
         plugins: List<Plugin>,
@@ -127,6 +128,22 @@ class RutisApp internal constructor(
         shutdownTimeout: Duration = 10.seconds,
         log: (String) -> Unit = { System.err.println("rutis: $it") },
     ) : this(plugins, configs, connect, listen, id, token, peer, trust, certificate, shutdownTimeout, log, AppLinks.REAL)
+
+    /** Explicitly select service calls between two apps. Both ends must opt in. */
+    constructor(
+        plugins: List<Plugin>,
+        configs: Map<String, Any?> = emptyMap(),
+        connect: String? = null,
+        listen: String? = null,
+        id: String,
+        token: String,
+        servicesOnly: Boolean,
+        peer: String? = null,
+        trust: String? = null,
+        certificate: String? = null,
+        shutdownTimeout: Duration = 10.seconds,
+        log: (String) -> Unit = { System.err.println("rutis: $it") },
+    ) : this(plugins, configs, connect, listen, id, token, peer, trust, certificate, shutdownTimeout, log, AppLinks.REAL, servicesOnly = servicesOnly)
 
     /**
      * Connects through the app's own [link]. Admission, credentials,
@@ -144,6 +161,19 @@ class RutisApp internal constructor(
         shutdownTimeout: Duration = 10.seconds,
         log: (String) -> Unit = { System.err.println("rutis: $it") },
     ) : this(plugins, configs, null, null, id, "", peer, null, null, shutdownTimeout, log, AppLinks.REAL, link, maxTransfer)
+
+    /** Explicitly select service calls between two apps. Both ends must opt in. */
+    constructor(
+        plugins: List<Plugin>,
+        configs: Map<String, Any?> = emptyMap(),
+        link: RutisLink,
+        id: String,
+        servicesOnly: Boolean,
+        peer: String? = null,
+        maxTransfer: Long? = null,
+        shutdownTimeout: Duration = 10.seconds,
+        log: (String) -> Unit = { System.err.println("rutis: $it") },
+    ) : this(plugins, configs, null, null, id, "", peer, null, null, shutdownTimeout, log, AppLinks.REAL, link, maxTransfer, servicesOnly = servicesOnly)
 
     private val endpoint: Endpoint
 
@@ -194,7 +224,7 @@ class RutisApp internal constructor(
             val at = ListenAddress.parse(listen)
             require(!at.secure || certificate != null) { "rutis: $listen: wss needs a certificate (its PEM chain and private key)" }
         }
-        endpoint = Endpoint(id, peer, listOf("runtime"))
+        endpoint = Endpoint(id, peer, listOf("runtime"), servicesOnly)
         val names = plugins.map { it.name }.toSet()
         configs.keys.sorted().firstOrNull { it !in names }?.let {
             throw IllegalArgumentException("rutis: configs names $it, which is not one of the plugins: ${names.sorted().joinToString(", ")}")
@@ -348,7 +378,7 @@ class RutisApp internal constructor(
                     val tls = if (at.secure) Tls.server(certificate!!, certificate) else null
                     val server = WebSocketServer(at, PROTOCOL, token, tls, Heartbeat())
                     val listening = Listening(
-                        server, endpoint, plugins, status = status(run),
+                        server, endpoint, plugins, status = status(run), say = log,
                         shutdownMillis = shutdownTimeout.inWholeMilliseconds, own = own,
                     )
                     object : AppLink {

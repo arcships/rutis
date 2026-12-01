@@ -13,6 +13,7 @@ Rust 插件和其他语言的插件规则相同（见 [插件 API](plugin-api.md
 cargo new --lib greeter
 cd greeter
 cargo add rutis serde --features serde/derive
+cargo add --dev serde_json
 cargo add --dev tokio --features macros,rt-multi-thread
 cargo test
 ```
@@ -465,14 +466,14 @@ $ cargo run --example host
 Bonjour, Ada!
 ```
 
-- 宿主决定装哪些插件、什么时候装：`root.plugin(插件)` 装一个，返回的句柄 `.await` 等它装载处理完，`dispose()` 卸载它，`root.shutdown()` 卸载全部。
+- 直接 `await` 会消耗 `root.plugin(plugin)` 返回的句柄。要在之后单独卸载，先 `let view = root.plugin(plugin);`，用 `view.running(limit).await?;` 等待启动，再用 `view.dispose().await?;` 卸载。`root.shutdown().await?` 卸载全部插件。
 - 装的顺序不要紧：先装 `greeter` 时它等着，`Translate` 出现后才执行 `apply`。上面先装假的 `Translate`，所以 `greeter` 装完就能用。
 - 改了插件的代码，再 `cargo run --example host` 一次：Rust 插件随宿主一起编译，没有运行中的重新加载。
 - 宿主还能用 rutis-loader 按 `rutis.json` 装别的语言的插件，与 Rust 插件在同一条事件总线上互相调用：见 [在 Rust 应用里嵌入](rust-host.md#运行时与加载器)。
 
 ## 8. 发布
 
-发布到 crates.io：`Cargo.toml` 补上 `description` 与 `license`（crates.io 要求），包名在 crates.io 上全局唯一，例如 `your-name-greeter`。依赖范围写 `rutis = "0.25"`，即 `>=0.25.0, <0.24.0`：rutis 0.x 的小版本可能有不兼容的改动。
+发布到 crates.io：`Cargo.toml` 补上 `description` 与 `license`（crates.io 要求），包名在 crates.io 上全局唯一，例如 `your-name-greeter`。依赖范围写 `rutis = "0.25"`，即 `>=0.25.0, <0.26.0`：rutis 0.x 的小版本可能有不兼容的改动。
 
 ```toml
 [package]
@@ -490,6 +491,7 @@ rutis = "0.25"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

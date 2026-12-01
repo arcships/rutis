@@ -178,7 +178,20 @@ class RefusedException(val reason: String) : IncompatibleException(reason)
 class ProtocolException(message: String) : IOException(message)
 
 /** The endpoint format: this side's id, the far end's expected id (if known), capabilities to declare besides. */
-class Endpoint(val local: String, val expected: String? = null, val declare: List<String> = emptyList())
+class Endpoint internal constructor(
+    val local: String,
+    val expected: String? = null,
+    declare: List<String> = emptyList(),
+    internal val servicesOnly: Boolean?,
+) {
+    constructor(local: String, expected: String? = null, declare: List<String> = emptyList()) : this(local, expected, declare, null)
+
+    val declare = if (servicesOnly == true) declare + "app-services" else declare
+}
+
+internal class AppModeMismatch(peer: String) : IncompatibleException(
+    "servicesOnly settings differ with $peer: enable it on both apps with updated SDKs, or use the default for a host",
+)
 
 class Options(
     /** Serves `invoke`: target "" is a control operation. Runs on the call's own thread. */
@@ -1556,6 +1569,9 @@ class Peer(private val channel: Channel, private val opts: Options) {
         if (far == endpoint.local) throw EndpointMismatchException("endpoint mismatch: the far end greeted as this endpoint ($far)")
         remote = "$far:"
         val capabilities = capabilitiesOf(frame)
+        if (endpoint.servicesOnly != null && endpoint.servicesOnly != ("app-services" in capabilities)) {
+            throw AppModeMismatch(far)
+        }
         greeting = Greeting(far, frame["implementation"], capabilities)
         declared = capabilities
         required()

@@ -148,7 +148,7 @@ extension Rutis {
                              settings: Events.Settings = Events.Settings(), shelf: Shelf? = nil,
                              maxMessage: Int? = nil, maxTransfer: Int? = nil) throws -> (Peer, Runtime)
     {
-        let runtime = Runtime(plugins, project: project, settings: settings, shelf: shelf)
+        let runtime = Runtime(plugins, project: project, settings: settings, shelf: shelf, servicesOnly: endpoint.servicesOnly == true)
         var options = PeerOptions(endpoint: endpoint)
         // Weak: a frame that arrives once the runtime is gone finds it gone.
         options.dispatch = { [weak runtime] target, method, args in

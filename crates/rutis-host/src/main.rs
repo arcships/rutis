@@ -62,7 +62,7 @@ usage:
                                               RUTIS_SHUTDOWN_TIMEOUT)
     run and dev: --prefix-output, --no-prefix-output
                                               start each line a plugin writes with its
-                                              row's name ([weather]); on in dev, off in run
+                                              row or runtime name; on in dev, off in run
     run: --watch-config                       read rutis.json again when it changes
                                               (SIGUSR1 does too, on Unix)
   rutis-host check [rutis.json] [--strict]    describe every row and Go or Swift binary; fail on what
@@ -155,6 +155,12 @@ fn command_usage(command: &str) -> String {
 }
 
 fn main() {
+    #[cfg(unix)]
+    if std::env::args_os().next().as_deref() == Some(std::ffi::OsStr::new(stop::GROUP_PROBE)) {
+        // Our parent closes the pipe to end the probe on a PID-only stop.
+        std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).ok();
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [command, rest @ ..] = args.as_slice() {
         if COMMANDS.contains(&command.as_str())
@@ -875,10 +881,12 @@ fn print_row(
                          (\"runtimes\": {{ \"{key}\": {{ \"dir\": \"<directory>\" }} }})",
                         key = language.key()
                     ),
-                    None => outln!(
-                        "  install it where its runtime finds it (a runtime under runtimes), \
-                         or correct the row's name"
-                    ),
+                    None => {
+                        let hint = status::missing_npm_hint(name)
+                            .filter(|_| config.runtimes.node.is_none())
+                            .unwrap_or("install it where its runtime finds it (a runtime under runtimes), or correct the row's name");
+                        outln!("  {hint}");
+                    }
                 }
             }
         }
@@ -1214,12 +1222,12 @@ mod tests {
     #[test]
     fn check_says_what_runs_each_runtime() {
         let about = json!({
-            "implementation": { "name": "@arcships/rutis-bun", "version": "0.25.0" },
+            "implementation": { "name": "@arcships/rutis-bun", "version": "0.25.1" },
             "engine": { "name": "bun", "version": "1.4.3" },
         });
         assert_eq!(
             runtime_line("bun", &about).as_deref(),
-            Some("runtime bun: @arcships/rutis-bun 0.25.0, bun 1.4.3")
+            Some("runtime bun: @arcships/rutis-bun 0.25.1, bun 1.4.3")
         );
         let partial = json!({ "implementation": { "name": "rutis" } });
         assert_eq!(

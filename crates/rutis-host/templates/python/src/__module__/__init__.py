@@ -5,7 +5,7 @@
 from rutis import define_plugin
 
 
-class Greeter:
+class {{Type}}Service:
     def __init__(self, greeting: str) -> None:
         self.greeting = greeting
 
@@ -15,7 +15,7 @@ class Greeter:
 
 def apply(ctx, config):
     # config has the schema's default when the row leaves greeting out.
-    ctx.provide("greeter", Greeter(config["greeting"]))
+    ctx.provide("{{name}}", {{Type}}Service(config["greeting"]))
 
 
 plugin = define_plugin(
@@ -25,7 +25,7 @@ plugin = define_plugin(
     inject=[],
     # The services it provides, so a host knows them before the plugin runs:
     # the class's public methods.
-    provides={"greeter": Greeter},
+    provides={"{{name}}": {{Type}}Service},
     # The JSON Schema of its config (step 4).
     config={"type": "object", "properties": {"greeting": {"type": "string", "default": "Hello"}}},
 )

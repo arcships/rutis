@@ -132,10 +132,13 @@ package struct Endpoint {
     /// Capabilities to declare beyond the session's.
     package var declare: [String]
 
-    package init(local: String, expected: String? = nil, declare: [String] = []) {
+    package let servicesOnly: Bool?
+
+    package init(local: String, expected: String? = nil, declare: [String] = [], servicesOnly: Bool? = nil) {
+        self.servicesOnly = servicesOnly
         self.local = local
         self.expected = expected
-        self.declare = declare
+        self.declare = servicesOnly == true ? declare + ["app-services"] : declare
     }
 }
 
@@ -177,7 +180,7 @@ package struct PeerOptions {
 
 /// Why a session ended.
 package struct SessionEnded: Error, CustomStringConvertible, CustomErrorName {
-    package enum Kind { case closed, refused, incompatible, mismatch, failed }
+    package enum Kind { case closed, refused, incompatible, mismatch, appModeMismatch, failed }
     package let kind: Kind
     package let reason: String
     /// Why the host went, for a call's `peer-gone` data (`disconnected`,
@@ -1581,6 +1584,9 @@ package final class Peer: @unchecked Sendable {
         }
         remote = far + ":"
         declared = strings(frame["capabilities"])
+        if let servicesOnly = endpoint.servicesOnly, servicesOnly != declared.contains("app-services") {
+            throw SessionEnded(.appModeMismatch, "servicesOnly settings differ with \(far): enable it on both apps with updated SDKs, or use the default for a host")
+        }
         greeting = Greeting(endpoint: far, implementation: frame["implementation"], capabilities: declared)
         try required()
     }

@@ -214,6 +214,11 @@ fn the_declarations_are_current_and_pass_tsc_strict() {
     }
     let dir = rows();
     std::fs::write(
+        dir.path().join("read-types.ts"),
+        include_str!("read-types.ts"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.path().join("tsconfig.json"),
         json!({
             "compilerOptions": {

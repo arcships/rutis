@@ -16,6 +16,22 @@ use rutis_loader::Loader;
 
 use crate::languages::BinaryHost;
 
+/// A missing bare package or scoped package has no prefix to select Node.
+pub fn missing_npm_hint(name: &str) -> Option<&'static str> {
+    let bare = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(['.', '_'])
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-._~".contains(&c))
+    };
+    let package = match name.strip_prefix('@').and_then(|n| n.split_once('/')) {
+        Some((scope, package)) => bare(scope) && bare(package),
+        None => bare(name),
+    };
+    package.then_some("for an npm package, declare runtimes.node (\"runtimes\": { \"node\": {} }) and install it in the Node project")
+}
+
 /// One line for a row's state.
 pub fn describe(status: &EntryStatus) -> String {
     match status {
@@ -254,10 +270,19 @@ impl Shown {
                 Some(instance) => format!("{} in {:?}", entry.id, instance.plugin),
                 None => entry.id.clone(),
             };
-            let line = match pending(entry) {
+            let mut line = match pending(entry) {
                 true => describe_waits(&waits.next().unwrap_or_default(), runtime),
                 false => describe(&entry.status),
             };
+            if let EntryStatus::Unresolved(rutis_loader::LoaderError::NotFound { name }) =
+                &entry.status
+            {
+                if let Some(hint) = missing_npm_hint(name).filter(|_| runtime("node").is_none()) {
+                    line.push('\n');
+                    line.push_str("  ");
+                    line.push_str(hint);
+                }
+            }
             // A running row whose runtime went down waits for it from now
             // on, before its plugin is told (#681).
             let line = match (&entry.status, runtimes.next().flatten()) {

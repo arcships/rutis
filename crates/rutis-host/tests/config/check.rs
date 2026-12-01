@@ -301,6 +301,17 @@ async fn check_refuses_a_configuration_that_is_not_valid() {
     );
     assert_eq!(checked.status, 1);
 
+    std::fs::write(dir.path().join("weather"), [0xff, 0xfe]).unwrap();
+    let binary = check(dir.path(), &["weather"], &[]).await;
+    assert_eq!(binary.status, 1);
+    assert!(
+        binary
+            .stderr
+            .contains("list it under runtimes and pass the configuration to `rutis-host check`"),
+        "{}",
+        binary.stderr
+    );
+
     write(
         dir.path(),
         &[(
@@ -312,7 +323,7 @@ async fn check_refuses_a_configuration_that_is_not_valid() {
     assert_eq!(
         checked.stdout,
         "w (weather): no plugin named \"weather\"\n  \
-         install it where its runtime finds it (a runtime under runtimes), or correct the row's name\n"
+         for an npm package, declare runtimes.node (\"runtimes\": { \"node\": {} }) and install it in the Node project\n"
     );
     assert_eq!(
         checked.stderr,

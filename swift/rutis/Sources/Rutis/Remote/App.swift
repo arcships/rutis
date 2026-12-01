@@ -52,7 +52,7 @@ public final class RutisApp: Observable, @unchecked Sendable {
         /// Dialing rutis, or waiting before dialing again; listening, rutis
         /// not connected.
         case connecting
-        /// Connected: the plugins are installed, and rutis uses them.
+        /// The session greeting and app mode checks have completed.
         case connected
 
         public var description: String {
@@ -102,6 +102,7 @@ public final class RutisApp: Observable, @unchecked Sendable {
     let configs: [String: any Encodable]?
     var installs: Bool { configs != nil }
     private let dialedSockets: DialedSocket.Live?
+    let servicesOnly: Bool
     let mode: Mode
     let id: String
     let peer: String?
@@ -149,9 +150,19 @@ public final class RutisApp: Observable, @unchecked Sendable {
                             peer: String? = nil, trust: [SecCertificate] = [], shutdownTimeout: Double = 10,
                             log: @escaping @Sendable (String) -> Void = RutisApp.standardError)
     {
+        self.init(plugins: plugins, configs: configs, connect: connect, id: id, token: token, servicesOnly: false, peer: peer, trust: trust,
+                  shutdownTimeout: shutdownTimeout, log: log)
+    }
+
+    /// Explicitly selects service calls between two apps. Both ends must opt in.
+    public convenience init(plugins: [Rutis.Definition], configs: [String: any Encodable] = [:], connect: String, id: String,
+                            token: String, servicesOnly: Bool,
+                            peer: String? = nil, trust: [SecCertificate] = [], shutdownTimeout: Double = 10,
+                            log: @escaping @Sendable (String) -> Void = RutisApp.standardError)
+    {
         self.init(plugins: plugins, configs: configs, mode: .dial(connect, trust: trust), id: id, peer: peer, token: token,
                   project: Bundle.main.bundlePath,
-                  settings: Events.Settings(log: log, shutdownTimeout: shutdownTimeout))
+                  settings: Events.Settings(log: log, shutdownTimeout: shutdownTimeout), servicesOnly: servicesOnly)
     }
 
     /// Listens on `listen` (`wss://0.0.0.0:7443/rutis`; `ws://` only on
@@ -167,6 +178,16 @@ public final class RutisApp: Observable, @unchecked Sendable {
                             certificate: SecIdentity? = nil, peer: String? = nil, shutdownTimeout: Double = 10,
                             log: @escaping @Sendable (String) -> Void = RutisApp.standardError)
     {
+        self.init(plugins: plugins, configs: configs, listen: listen, id: id, token: token, servicesOnly: false, certificate: certificate, peer: peer,
+                  shutdownTimeout: shutdownTimeout, log: log)
+    }
+
+    /// Explicitly selects service calls between two apps. Both ends must opt in.
+    public convenience init(plugins: [Rutis.Definition], configs: [String: any Encodable] = [:], listen: String, id: String,
+                            token: String, servicesOnly: Bool,
+                            certificate: SecIdentity? = nil, peer: String? = nil, shutdownTimeout: Double = 10,
+                            log: @escaping @Sendable (String) -> Void = RutisApp.standardError)
+    {
         // A SecIdentity is a CF object: immutable after creation, but not
         // `Sendable`; `Immutable` carries it into the closure.
         let certificate = Immutable(certificate)
@@ -178,7 +199,7 @@ public final class RutisApp: Observable, @unchecked Sendable {
         }
         self.init(plugins: plugins, configs: configs, mode: .listen(listen, identity: identity), id: id, peer: peer, token: token,
                   project: Bundle.main.bundlePath,
-                  settings: Events.Settings(log: log, shutdownTimeout: shutdownTimeout))
+                  settings: Events.Settings(log: log, shutdownTimeout: shutdownTimeout), servicesOnly: servicesOnly)
     }
 
     /// Connects through the app's own `link`. Admission, credentials,
@@ -190,18 +211,29 @@ public final class RutisApp: Observable, @unchecked Sendable {
                             shutdownTimeout: Double = 10,
                             log: @escaping @Sendable (String) -> Void = RutisApp.standardError) throws
     {
+        try self.init(plugins: plugins, configs: configs, link: link, id: id, servicesOnly: false, peer: peer, maxTransfer: maxTransfer,
+                  shutdownTimeout: shutdownTimeout, log: log)
+    }
+
+    /// Explicitly selects service calls between two apps. Both ends must opt in.
+    public convenience init(plugins: [Rutis.Definition], configs: [String: any Encodable] = [:],
+                            link: any RutisLink, id: String, servicesOnly: Bool, peer: String? = nil, maxTransfer: Int? = nil,
+                            shutdownTimeout: Double = 10,
+                            log: @escaping @Sendable (String) -> Void = RutisApp.standardError) throws
+    {
         if let maxTransfer, maxTransfer <= 0 {
             throw RutisError(name: "Error", message: "maxTransfer must be positive", code: "bad-argument")
         }
         self.init(plugins: plugins, configs: configs, mode: .link(link, maxTransfer: maxTransfer), id: id, peer: peer,
                   token: "", project: Bundle.main.bundlePath,
-                  settings: Events.Settings(log: log, shutdownTimeout: shutdownTimeout))
+                  settings: Events.Settings(log: log, shutdownTimeout: shutdownTimeout), servicesOnly: servicesOnly)
     }
 
     init(plugins: [Rutis.Definition], configs: [String: any Encodable]?, mode: Mode, id: String, peer: String?, token: String,
          project: String, settings: Events.Settings, heartbeat: (ping: Double, timeout: Double)? = nil,
-         dialedSockets: DialedSocket.Live? = nil)
+         dialedSockets: DialedSocket.Live? = nil, servicesOnly: Bool = false)
     {
+        self.servicesOnly = servicesOnly
         self.plugins = plugins
         self.configs = configs
         self.dialedSockets = dialedSockets
@@ -401,7 +433,7 @@ public final class RutisApp: Observable, @unchecked Sendable {
                       _ installing: [(definition: Rutis.Definition, config: Value)],
                       stop: StopSignal) async -> Ending
     {
-        let endpoint = Endpoint(local: id, expected: peer, declare: ["runtime"])
+        let endpoint = Endpoint(local: id, expected: peer, declare: ["runtime"], servicesOnly: installs ? servicesOnly : nil)
         let retry = Retry()
         var backoff = Backoff(retry)
         let address = "\(spec) as \(id)"
@@ -481,7 +513,7 @@ public final class RutisApp: Observable, @unchecked Sendable {
                         _ installing: [(definition: Rutis.Definition, config: Value)],
                         stop: StopSignal) async -> Ending
     {
-        let endpoint = Endpoint(local: id, expected: peer, declare: ["runtime"])
+        let endpoint = Endpoint(local: id, expected: peer, declare: ["runtime"], servicesOnly: installs ? servicesOnly : nil)
         let retry = Retry()
         var backoff = Backoff(retry)
         let address = link.description
@@ -623,7 +655,7 @@ public final class RutisApp: Observable, @unchecked Sendable {
                         _ events: AsyncStream<ListenEvent>, _ continuation: AsyncStream<ListenEvent>.Continuation,
                         _ installing: [(definition: Rutis.Definition, config: Value)], stop: StopSignal) async -> Ending
     {
-        let endpoint = Endpoint(local: id, expected: peer, declare: ["runtime"])
+        let endpoint = Endpoint(local: id, expected: peer, declare: ["runtime"], servicesOnly: installs ? servicesOnly : nil)
         let retry = Retry()
         var backoff = Backoff(retry)
         var listener: WebSocketListener? = first
@@ -695,6 +727,9 @@ public final class RutisApp: Observable, @unchecked Sendable {
                 await session.end()
                 current = nil
                 publish(.connecting)
+                if let ended = session.peer.error as? SessionEnded, ended.kind == .appModeMismatch {
+                    say("refused: incompatible (\(ended.reason)); listening")
+                }
                 if let refused = session.refused {
                     say("\(refused)")
                     return .refused(refused.reason)

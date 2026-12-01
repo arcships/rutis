@@ -1877,7 +1877,10 @@ fn spawn_fiber_inner(
 /// Awaiting a view waits until what is already queued for the fiber has
 /// been handled, not until the plugin runs: a plugin waiting for a
 /// dependency that is not there is `Pending`, and the await returns
-/// `Ok(())`. To wait until it runs, watch its state ([`FiberView::watch`]).
+/// `Ok(())`. Use [`FiberView::running`] to check that it starts within a
+/// limit. A pending plugin returns an error immediately when every unmet
+/// dependency is missing a provider. When a provider
+/// may register later, subscribe with [`FiberView::watch`].
 pub struct FiberView {
     /// The plugin's identity.
     pub id: PluginId,
@@ -1943,6 +1946,31 @@ impl FiberView {
 
     /// Subscribe to state changes. The channel keeps the last value: a late
     /// subscriber reads `borrow()` first, then waits on `changed()`.
+    ///
+    /// ```
+    /// use rutis::{Ctx, Plugin, Result};
+    /// use rutis::host::{CtxHost, FiberState};
+    /// use std::{sync::Arc, time::Duration};
+    /// struct Service;
+    /// struct Consumer;
+    /// impl Plugin for Consumer {
+    ///     type Deps = Arc<Service>;
+    ///     async fn apply(&self, _: &Ctx, _: Arc<Service>) -> Result { Ok(()) }
+    /// }
+    /// # #[tokio::main]
+    /// # async fn main() -> Result {
+    /// let root = Ctx::root()?;
+    /// let view = root.plugin(Consumer);
+    /// assert!((&view).await.is_ok());
+    /// assert_eq!(view.state().state, FiberState::Pending);
+    /// assert!(view.running(Duration::from_secs(1)).await.is_err());
+    /// let mut states = view.watch();
+    /// root.provide(Service)?;
+    /// let active = states.wait_for(|s| matches!(s.state, FiberState::Active | FiberState::Failed));
+    /// assert_eq!(tokio::time::timeout(Duration::from_secs(5), active).await??.state, FiberState::Active);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn watch(&self) -> watch::Receiver<Snapshot> {
         self.inner.snapshot_rx.clone()
     }
@@ -1950,7 +1978,8 @@ impl FiberView {
     /// Wait until the plugin runs: `apply` is done. A failed start comes back at
     /// once, saying which step failed and in what words; a plugin that is still
     /// waiting comes back when `limit` passes, saying what it waits for — at
-    /// once when nothing provides any of it (#933,
+    /// once if every unmet dependency is missing its provider. A missing service
+    /// alongside a provider still loading can wait until the limit (#933,
     /// `docs/design-test-tool-errors-2026-11-03.md` §3.7).
     ///
     /// The words are the ones [`RuntimeDiagnostics`](crate::host::diagnostics::RuntimeDiagnostics)

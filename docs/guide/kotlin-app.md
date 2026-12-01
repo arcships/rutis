@@ -6,12 +6,14 @@ Android 应用把自己和所在设备的能力（通讯录、通知、设备信
 
 `kotlin/rutis/android-sample` 是一个完整的示例应用（`contacts`、`notify`、`device` 三个插件，`notify` 的配置在 `RutisApp` 里给出，一个开始 / 停止的界面），下文的代码都取自它。
 
+从 0.25.1 起，两个 App 都给 `RutisApp` 传入 `servicesOnly = true`，即可直连或通过中继互调服务。默认模式连接提供事件的宿主。连接状态和模式不匹配诊断见[自定义链路指南](custom-link.md)。
+
 ## 1. 依赖
 
-Android 10（API 29）或更高，JDK 17。Kotlin SDK 不发布到 Maven，从源码引用：把本仓库的 tag `v0.25.0` 取到应用项目旁边，再把应用的 `local.properties`（Android SDK 的位置）复制给它：
+Android 10（API 29）或更高，JDK 17。Kotlin SDK 不发布到 Maven，从源码引用：把本仓库的 tag `v0.25.1` 取到应用项目旁边，再把应用的 `local.properties`（Android SDK 的位置）复制给它：
 
 ```bash
-git clone --depth 1 --branch v0.25.0 https://github.com/arcships/rutis.git ../rutis
+git clone --depth 1 --branch v0.25.1 https://github.com/arcships/rutis.git ../rutis
 cp local.properties ../rutis/kotlin/rutis/
 ```
 
@@ -46,6 +48,12 @@ dependencies {
 升级时在 `../rutis` 里取新的 tag（`git fetch --depth 1 origin tag v<版本> && git checkout v<版本>`）。
 
 KSP 处理器在编译期生成方法表与代理，运行时不做方法反射；AAR 带了 R8 规则，开 `isMinifyEnabled` 的 release 构建不用为 rutis 加任何规则。`AndroidManifest.xml` 要有 `android.permission.INTERNET`。
+
+### SDK 升级的兼容范围
+
+插件和 App 使用文档中的 `arcships.rutis` 与 `arcships.rutis.testing` 入口。KSP 写入下游的代码还会链接 `arcships.rutis.generated`，包括 `Generated`、`ServiceTable`、`ClientFactory`、`ServiceHandle` 和 `ObjectProxy`。测试 SDK 使用 `advanced.serveInProcess` 和生成的方法表。升级时要保留旧版生成的源码与已编译客户端做验证。
+
+JVM 与 Android 的完整 ABI 清单还包含实现类。例如 `internal.Counter` 统计调用，`internal.Queue` 串行处理监听器工作。旧二进制仍可访问它们；应用开发使用文档中的 SDK 操作。仓内 conformance 模块为协议测试直接使用 peer。
 
 ## 2. 写插件
 
@@ -151,7 +159,7 @@ rutis.start()
 | `token` | rutis 一侧的共享 token（`RUTIS_TOKEN_<行 id>`） |
 | `trust` | 系统之外额外信任的 CA（PEM），用于自签证书的接入点 |
 | `peer` | rutis 的 `id`，要核对时给 |
-| `shutdownTimeout` | 插件卸载时清理的期限，默认 10 秒 |
+| `shutdownTimeout` | 会话停止时所有插件清理共用的秒数，默认 10 秒 |
 | `log` | 状态行的去处，默认 `System.err`（logcat 的 `System.err`） |
 
 - `start()` 立即返回；连上（rutis 问候）后应用按 `plugins` 的顺序装上插件，与 rutis 上的插件规则相同：一个插件 `inject` 的服务都在时才装上（同一个应用里别的插件提供的，或者 rutis 提供的），其中一个撤走时卸载，回来后再装。rutis 上可共享的服务都会到应用这边；应用的插件提供的服务都报给 rutis（带插件名），rutis 给的不报回去。一个插件装载失败只影响它自己：`System.err` 收到 `rutis: plugin <名>: <错误>` 一行，后面的照装；这一行只在设备上，rutis 一侧看到的是这个插件没有出现。断线自动重连（0.5 秒起翻倍到 30 秒；token 或 id 被拒每 30 秒；协议不兼容则停下）；每次连接都是新的，重连后重新装上插件。
@@ -227,6 +235,8 @@ SDK 只连接；前后台、保活、唤醒是应用自己的事。常见做法�
 - Doze 和应用待机会推迟应用的网络访问，连接会断，按退避重连。要常驻时，请用户把应用加入电池优化白名单：打开 `Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` 让用户自己选；直接请求 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 需要 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 权限，Google Play 只允许少数类别的应用这样做。
 - 一些厂商系统另有后台限制（自启动、后台运行开关），需要引导用户在系统设置里放行。
 - 不管哪种情况，rutis 只看到服务“在”或“不在”：断开时应用的插件卸载，使用者停下，重连后恢复。
+
+回环监听地址的端口写 `0` 时，在对端连接前把实际地址交给它。例如分配到 41000 端口时，Kotlin 的 `log` 回调收到 `listening on ws://127.0.0.1:41000/rutis`，默认日志器在 stderr 加上 `rutis: ` 前缀。绑定发生在 `start()` 调度工作线程之后。
 
 ## 6. 线程与生命周期细节
 

@@ -44,7 +44,7 @@ export interface Config {
   greeting: string
 }
 
-class Greeter {
+class GreeterService {
   constructor(private readonly greeting: string) {}
 
   hello(name: string): string {
@@ -57,11 +57,11 @@ export default definePlugin<Config>({
   // `ctx.use('translate')` (step 3).
   inject: [],
   // The services it provides, with their methods (step 2).
-  provides: { greeter: { hello: 'async' } },
+  provides: { 'greeter': { hello: 'async' } },
   // The JSON Schema of its config (step 4).
   config: { type: 'object', properties: { greeting: { type: 'string', default: 'Hello' } } },
   apply(ctx, config) {
-    ctx.provide('greeter', new Greeter(config.greeting))
+    ctx.provide('greeter', new GreeterService(config.greeting))
   },
 })
 ```

@@ -177,6 +177,44 @@ async fn keyed_isolates_report_missing_then_exact_binding_and_recovery() {
     root.shutdown().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn running_waits_with_a_loading_provider_and_a_missing_dependency() {
+    struct Mixed;
+    impl rutis::Plugin for Mixed {
+        type Deps = (Arc<u64>, Arc<u8>);
+
+        async fn apply(&self, _: &Ctx, _: Self::Deps) -> rutis::Result {
+            Ok(())
+        }
+    }
+
+    let root = Ctx::root().unwrap();
+    let (provided, registered) = oneshot::channel();
+    let (resume, release) = oneshot::channel();
+    let provider = root.plugin(Provider {
+        key: Key::of(),
+        gate: Mutex::new(Some((provided, release))),
+    });
+    registered.await.unwrap();
+    let view = root.plugin(Mixed);
+    settled(&view).await;
+
+    let start = tokio::time::Instant::now();
+    let limit = Duration::from_millis(250);
+    let why = view.running(limit).await.unwrap_err().to_string();
+    assert!(start.elapsed() >= limit);
+    assert!(why.contains("u64 (provider inactive (Loading))"), "{why}");
+    assert!(why.contains("u8 (service missing)"), "{why}");
+
+    resume.send(()).unwrap();
+    settled(&provider).await;
+    let start = tokio::time::Instant::now();
+    let why = view.running(limit).await.unwrap_err().to_string();
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    assert_eq!(why, "Mixed: waiting for u8 (service missing)");
+    root.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn diagnostics_explain_inactive_and_removing_provider() {
     let root = Ctx::root().unwrap();
