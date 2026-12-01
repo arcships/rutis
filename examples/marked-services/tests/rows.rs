@@ -70,6 +70,12 @@ fn rows() -> tempfile::TempDir {
         let entry = entry.unwrap();
         std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
     }
+    // Keep the published caller beside the candidate's generated services.d.ts.
+    std::fs::write(
+        dir.path().join("calendar-v0.25.1.ts"),
+        include_str!("v0.25.1/calendar.ts"),
+    )
+    .unwrap();
     let sdk = dir.path().join("node_modules/@arcships/rutis");
     std::fs::create_dir_all(sdk.join("src")).unwrap();
     std::fs::copy(
@@ -168,7 +174,19 @@ async fn a_typescript_row_calls_the_marked_service() {
     if !rutis_test_support::runtimes::enabled("node") {
         return;
     }
-    let fixture = fixture(json!([{ "id": "ts", "name": "ROWS/calendar.ts" }])).await;
+    check_calendar_row("ROWS/calendar.ts").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_v0_25_1_typescript_row_runs_with_the_candidate_sdk() {
+    if !rutis_test_support::runtimes::enabled("node") {
+        return;
+    }
+    check_calendar_row("ROWS/calendar-v0.25.1.ts").await;
+}
+
+async fn check_calendar_row(row: &str) {
+    let fixture = fixture(json!([{ "id": "ts", "name": row }])).await;
     fixture
         .probe
         .wait_for("ts: Standup at 1760000000000, 1 Standup")
