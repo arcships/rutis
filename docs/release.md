@@ -89,10 +89,10 @@ cargo run -p rutis-bridge --features websocket --example smoke -- \
 | 插件 API 3 | 用候选运行时装载上一版 SDK 的插件，验证公开导入名、服务调用、事件分发和卸载。不兼容的改动要提高插件 API 版本并提供迁移说明。 |
 | 会话协议 5 | 双向运行现有跨版本用例。兼容的对端协商可选能力；协议不兼容时，错误指出需要升级的一端。 |
 | 配置 format 1 | 读取已归档的配置样本并核对拒绝信息。改变原有字段含义时，提高 format 并给出迁移示例。 |
-| Rust 嵌入和移动 SDK | 对比公开 API 快照，编译现有调用方。分别验证默认带事件的宿主路径，以及两个 App 显式启用的纯服务路径。发布说明列出两端最低版本。 |
+| Rust 嵌入和移动 SDK | 保留已承诺的入口与调用签名，对照公开 API 快照。分别验证带事件的默认宿主模式和两端显式启用的纯服务模式，发布说明列出两端最低版本。 |
 | Rust dylib | 记录宿主 SDK 标识、目标平台和编译器工具链。插件使用匹配的 SDK bundle 构建；SDK 标识变化时重新构建。 |
 
-以 0.25.1 的调用方源码为固定输入，只替换 rutis 依赖后编译并运行。覆盖 TypeScript 插件对生成服务类型的调用、Rust 宿主的 launcher 和 `view.running(limit)`、Swift/Kotlin 默认宿主接入和双方显式启用的 `servicesOnly`。保留旧调用方的参数和调用写法，新增版本的样例另存。
+以 0.25.1 的调用方源码为固定输入，只替换 rutis 依赖后编译并运行。覆盖 TypeScript 插件对生成服务类型的调用、Rust 宿主的 launcher 和 `view.running(limit)`、Swift/Kotlin 默认宿主接入和双方显式启用的 `servicesOnly`。新增版本的样例另存。[TS 和 Rust 调用方](../examples/marked-services/tests/v0.25.1/) · [Swift 调用方](../swift/rutis/Tests/SelfTest/Callers/v0.25.1/AppCaller.swift) · [Kotlin 调用方](../kotlin/rutis/compatibility/v0.25.1/AppCaller.kt)
 
 需要替换公开 API 时，写明旧用法、替代用法和首次提供替代用法的版本。弃用期间验证两种写法，记录计划移除版本，并在移除前发布迁移说明。
 

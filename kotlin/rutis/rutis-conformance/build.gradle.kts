@@ -12,6 +12,8 @@ plugins {
 
 kotlin {
     jvmToolchain(17)
+    // An independent module checks that the frozen app uses public SDK declarations.
+    sourceSets.test { kotlin.srcDir("../compatibility/v0.25.1") }
     compilerOptions {
         optIn.addAll(
             "kotlin.time.ExperimentalTime",

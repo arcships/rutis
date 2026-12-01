@@ -1,6 +1,9 @@
 //! TypeScript and Python rows using a Rust service marked
 //! `#[rutis::service]`: provided as usual, called by name (#510).
 
+#[path = "v0.25.1/embed.rs"]
+mod embed_v0_25_1;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

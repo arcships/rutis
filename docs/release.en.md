@@ -89,10 +89,10 @@ The published baseline is `v0.25.1` (`83e1a9b4`). The tagged SDKs passed all six
 | Plugin API 3 | Load a previous SDK’s plugin under the candidate runtime. Check public SDK imports, service calls, event dispatch and unload. An incompatible change needs a plugin API revision and migration instructions. |
 | Session protocol 5 | Run the existing cross-version cases in both directions. A compatible peer negotiates optional capabilities. A protocol mismatch identifies the side to upgrade. |
 | Configuration format 1 | Read the archived fixtures, including refusals. A meaning change requires a format revision and a migration example. |
-| Rust embedding and mobile SDKs | Compare public API snapshots and compile existing callers. Exercise the default event-host path and opt two apps into services-only mode for the new path. Publish the minimum versions for both ends. |
+| Rust embedding and mobile SDKs | Preserve the supported entry points and call signatures and compare public API snapshots. Verify the default event-host mode and two apps explicitly opting into services-only mode. Publish the minimum versions for both ends. |
 | Rust dylibs | Record the host’s SDK identity, target and toolchain. Build the plugin with the matching SDK bundle. An SDK identity change requires a rebuild. |
 
-Keep the 0.25.1 caller sources fixed and compile and run them with only their rutis dependencies upgraded. Cover a TypeScript plugin consuming generated service types, Rust host launchers and `view.running(limit)`, and Swift/Kotlin apps using the default host mode or explicitly enabling `servicesOnly` at both ends. Preserve the arguments and calls in each baseline and add separate fixtures for later versions.
+Keep the 0.25.1 caller sources fixed and compile and run them with only their rutis dependencies upgraded. Cover a TypeScript plugin consuming generated service types, Rust host launchers and `view.running(limit)`, and Swift/Kotlin apps using the default host mode or explicitly enabling `servicesOnly` at both ends. Add separate fixtures for later versions. [TS and Rust callers](../examples/marked-services/tests/v0.25.1/) · [Swift caller](../swift/rutis/Tests/SelfTest/Callers/v0.25.1/AppCaller.swift) · [Kotlin caller](../kotlin/rutis/compatibility/v0.25.1/AppCaller.kt)
 
 For a public API that needs replacement, document the old call, its replacement and the first release providing it. Test both during the deprecation period. Record the intended removal release and publish a migration before removal.
 

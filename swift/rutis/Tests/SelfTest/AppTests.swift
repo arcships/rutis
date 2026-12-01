@@ -178,8 +178,7 @@ struct AppTests {
             saved.ctx = ctx
             lines.add("probe installed")
         })
-        let listener = RutisApp(plugins: [echo], listen: "ws://127.0.0.1:0/rutis", id: "pad", token: "secret",
-                                servicesOnly: true, log: { lines.add($0) })
+        let listener = AppCaller0251.listen(echo) { lines.add($0) }
         try await listener.start()
         let address = try XCTUnwrap(lines.all.compactMap { $0.components(separatedBy: "listening on ").dropFirst().first }.first)
         let ordinary = RutisApp(plugins: [probe], connect: address, id: "phone", token: "secret", log: { lines.add($0) })
@@ -191,7 +190,7 @@ struct AppTests {
         }
         XCTAssertNil(saved.ctx)
         await ordinary.stop()
-        let dial = RutisApp(plugins: [probe], connect: address, id: "phone", token: "secret", servicesOnly: true)
+        let dial = AppCaller0251.dial(probe, address: address)
         var first: Rutis.Advanced.Client?
         for run in 1...2 {
             try await dial.start()
@@ -586,8 +585,8 @@ struct AppTests {
         } catch let error as RutisError {
             XCTAssertEqual(error.message, "configs names nope, which is not one of the plugins: first, second, strict, third")
         }
-        let app = RutisApp(plugins: plugins, configs: ["strict": Words(word: "x"), "second": Words(word: "hello")],
-                           connect: address, id: "pad", token: "secret", peer: "test", log: { lines.add($0) })
+        let app = AppCaller0251.hosted(plugins, configs: ["strict": Words(word: "x"), "second": Words(word: "hello")],
+                                       address: address) { lines.add($0) }
         try await app.start()
         func told(_ method: String) -> [Value] { host.frames.filter { $0.method == method }.map(\.frame) }
         func ran(_ prefix: String) -> [String] { lines.all.filter { $0.hasPrefix(prefix) } }

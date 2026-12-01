@@ -93,6 +93,7 @@ kotlin {
             }
         }
         val jvmTest by getting {
+            kotlin.srcDir("../compatibility/v0.25.1")
             dependencies {
                 // The testing tool, on rutis-host test (RUTIS_HOST below).
                 implementation(project(":rutis-testing"))

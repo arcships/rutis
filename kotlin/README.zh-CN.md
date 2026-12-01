@@ -35,7 +35,7 @@ val weather = Rutis.define<Config>(
 }
 ```
 
-SDK 不发布到 Maven，从源码引用：取本仓库的 tag（`git clone --depth 1 --branch v<版本> https://github.com/arcships/rutis.git ../rutis`），在 `settings.gradle.kts` 里 `includeBuild("../rutis/kotlin/rutis")`（Android 应用还要让它找到 Android SDK，见 [kotlin-app](../docs/guide/kotlin-app.md#1-依赖)）。构建里加序列化插件和处理器。处理器在编译期为 `@RutisService` 类生成方法表、为 `@RutisClient` 接口生成代理（运行时不用方法反射；AAR 带保留它们的 R8 规则）：
+从源码引用 SDK 时，取本仓库的 tag（`git clone --depth 1 --branch v<版本> https://github.com/arcships/rutis.git ../rutis`），在 `settings.gradle.kts` 里 `includeBuild("../rutis/kotlin/rutis")`（Android 应用还要让它找到 Android SDK，见 [kotlin-app](../docs/guide/kotlin-app.md#1-依赖)）。构建里加序列化插件和处理器。处理器在编译期为 `@RutisService` 类生成方法表、为 `@RutisClient` 接口生成代理（运行时不用方法反射；AAR 带保留它们的 R8 规则）：
 
 ```kotlin
 plugins {

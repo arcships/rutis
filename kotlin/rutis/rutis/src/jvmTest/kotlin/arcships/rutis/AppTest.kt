@@ -10,6 +10,7 @@ import arcships.rutis.internal.peer.Peer
 import arcships.rutis.internal.remote.Heartbeat
 import arcships.rutis.internal.remote.ListenAddress
 import arcships.rutis.internal.remote.WebSocketServer
+import compatibility.v0251.AppCaller0251
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
@@ -117,8 +118,7 @@ class AppTest {
         val probe = Rutis.define<Rutis.NoConfig>(name = "probe", inject = listOf("hello")) { ctx, _ ->
             calls.add(ctx.use<AppSayer>("hello"))
         }
-        val listener = RutisApp(plugins = listOf(echo), listen = "ws://127.0.0.1:0/rutis",
-            id = "pad", token = "secret", servicesOnly = true, log = { lines.add(it) })
+        val listener = AppCaller0251.listen(echo) { lines.add(it) }
         listener.start()
         closing.add(AutoCloseable { listener.stop() })
         until("listening address") { lines.any { it.startsWith("listening on ") } }
@@ -130,7 +130,7 @@ class AppTest {
         val remedy = ": enable it on both apps with updated SDKs, or use the default for a host)"
         until("both refusal messages") { "${mismatch}phone${remedy}; listening" in lines && "${mismatch}pad${remedy}; stopping" in lines }
         assertTrue(calls.isEmpty())
-        val dial = RutisApp(plugins = listOf(probe), connect = address, id = "phone", token = "secret", servicesOnly = true)
+        val dial = AppCaller0251.dial(probe, address)
         closing.add(AutoCloseable { dial.stop() })
         for (run in 1..2) {
             dial.start()
@@ -262,10 +262,7 @@ class AppTest {
         val reported = Collections.synchronizedList(ArrayList<String>())
         val previous = Report.replace { reported.add(it) }
         closing.add(AutoCloseable { Report.replace(previous) })
-        val app = RutisApp(
-            plugins = listOf(first, failing, second, third), configs = mapOf("second" to AppWords("hello")),
-            connect = server.address, id = "pad", token = "secret", peer = "test", log = {},
-        )
+        val app = AppCaller0251.hosted(listOf(first, failing, second, third), mapOf("second" to AppWords("hello")), server.address)
         closing.add(AutoCloseable { app.stop() })
         app.start()
 
