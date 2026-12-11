@@ -25,7 +25,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "rutis-kotlin"
 
-include(":rutis", ":rutis-ksp", ":rutis-testing", ":rutis-conformance")
+include(":rutis", ":rutis-ksp", ":rutis-testing", ":rutis-conformance", ":rutis-host-ffi")
 
 // The Android SDK: ANDROID_HOME, ANDROID_SDK_ROOT, or sdk.dir in
 // local.properties (as rutis/build.gradle.kts finds it).

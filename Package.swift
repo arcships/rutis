@@ -18,6 +18,7 @@ let package = Package(
     products: [
         .library(name: "Rutis", targets: ["Rutis"]),
         .library(name: "RutisTest", targets: ["RutisTest"]),
+        .library(name: "RutisHost", targets: ["RutisHost"]),
     ],
     dependencies: [
         // Build time only: the macros run in the compiler, not in the binary.
@@ -105,6 +106,20 @@ let package = Package(
             name: "RutisSessionFixture",
             dependencies: ["Rutis"],
             path: "swift/rutis/Sources/RutisSessionFixture"
+        ),
+        .target(
+            name: "CRutisFFI",
+            path: "swift/rutis/Sources/CRutisFFI"
+        ),
+        .target(
+            name: "RutisHost",
+            dependencies: ["CRutisFFI"],
+            path: "swift/rutis/Sources/RutisHost"
+        ),
+        .executableTarget(
+            name: "RutisHostSelfTest",
+            dependencies: ["RutisHost"],
+            path: "swift/rutis/Tests/RutisHostSelfTest"
         ),
         // The SDK's own tests, RutisTest's conformance and the macros':
         // `swift run RutisSelfTest` (a harness of its own, so that they run

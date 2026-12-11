@@ -1,0 +1,4 @@
+module CRutisFFI {
+    header "crutis_ffi.h"
+    export *
+}

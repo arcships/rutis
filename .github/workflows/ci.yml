@@ -1042,7 +1042,10 @@ jobs:
       - name: go vet and test (SDK, fixtures)
         run: |
           cargo build -p rutis-host
-          export RUTIS_HOST="${CARGO_TARGET_DIR:-$PWD/target}/debug/rutis-host"
+          cargo build --release -p rutis-ffi
+          TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+          export RUTIS_HOST="$TARGET_DIR/debug/rutis-host"
+          export CGO_LDFLAGS="-L$TARGET_DIR/release -Wl,-rpath,$TARGET_DIR/release"
           (cd go/rutis && go vet ./... && go test -race ./...)
           (cd crates/rutis-loader/tests/fixtures/go && go vet ./...)
       # rust runs the bridge and loader suites with every runtime's features
@@ -1123,7 +1126,10 @@ jobs:
       - name: rutis-host for the testing tool
         run: |
           cargo build -p rutis-host
-          echo "RUTIS_HOST=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/rutis-host" >> "$GITHUB_ENV"
+          cargo build --release -p rutis-ffi
+          TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)"
+          echo "RUTIS_HOST=$TARGET_DIR/debug/rutis-host" >> "$GITHUB_ENV"
+          echo "RUTIS_FFI_LIB=$TARGET_DIR/release/librutis_ffi.so" >> "$GITHUB_ENV"
       - name: gradle build (the SDK, the processor, the testing tool, the conformance programs)
         working-directory: kotlin/rutis
         run: |
@@ -1233,10 +1239,13 @@ jobs:
       - name: swift build and the SDK's tests
         run: |
           cargo build -p rutis-host
+          cargo build --release -p rutis-ffi
           mkdir -p .build
           set -o pipefail
           swift build 2>&1 | tee .build/swift-build.log
-          RUTIS_HOST="${CARGO_TARGET_DIR:-$PWD/target}/debug/rutis-host" swift run RutisSelfTest
+          TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+          RUTIS_HOST="$TARGET_DIR/debug/rutis-host" swift run RutisSelfTest
+          RUTIS_FFI_LIB="$TARGET_DIR/release/librutis_ffi.dylib" swift run RutisHostSelfTest
       # Swift 6 strict concurrency (#630, #1273): `Package.swift` is
       # `swift-tools-version:6.0` with `swiftLanguageModes: [.v6]`, so the
       # build above already fails on any strict-concurrency diagnostic of
