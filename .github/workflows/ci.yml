@@ -767,7 +767,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: |
           cargo build -p rutis-host
-          echo "RUTIS_HOST=${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}/debug/rutis-host" >> "$GITHUB_ENV"
+          cargo build --release -p rutis-ffi
+          TARGET_DIR="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}"
+          echo "RUTIS_HOST=$TARGET_DIR/debug/rutis-host" >> "$GITHUB_ENV"
+          echo "RUTIS_FFI_LIB=$TARGET_DIR/release/librutis_ffi.so" >> "$GITHUB_ENV"
+          echo "RUTIS_FFI_LIB_DIR=$TARGET_DIR/release" >> "$GITHUB_ENV"
       - run: npm --prefix node/rutis-runtime ci
       - run: npm --prefix node/rutis ci
       - run: npm --prefix node/rutis test
@@ -1431,7 +1435,12 @@ jobs:
       # (`rutis-host test`); the SDK links this runtime.
       - run: |
           cargo build -p rutis-host
-          echo "RUTIS_HOST=${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}/debug/rutis-host" >> "$GITHUB_ENV"
+          cargo build --release -p rutis-ffi
+          TARGET_DIR="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}"
+          EXT="so"
+          [ "$(uname -s)" = Darwin ] && EXT="dylib"
+          echo "RUTIS_HOST=$TARGET_DIR/debug/rutis-host" >> "$GITHUB_ENV"
+          echo "RUTIS_FFI_LIB=$TARGET_DIR/release/librutis_ffi.$EXT" >> "$GITHUB_ENV"
       - run: npm --prefix node/rutis ci
       - run: bun test
         working-directory: bun/rutis-bun
@@ -1543,9 +1552,13 @@ jobs:
         if: '!cancelled()'
       # rutis.testing runs plugins on rutis-host (`js-py` runs this on every
       # pull request; repeat on latest Python in full runs, #1375).
-      - run: cargo build -p rutis-host
+      - run: |
+          cargo build -p rutis-host
+          cargo build --release -p rutis-ffi
         if: needs.changes.outputs.all == 'true'
-      - run: RUTIS_HOST="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}/debug/rutis-host" python3 -m unittest discover -s tests
+      - run: |
+          TARGET_DIR="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}"
+          RUTIS_HOST="$TARGET_DIR/debug/rutis-host" RUTIS_FFI_LIB="$TARGET_DIR/release/librutis_ffi.dylib" python3 -m unittest discover -s tests
         if: needs.changes.outputs.all == 'true'
         working-directory: python/rutis
       # setup-bun installs into ~/.bun/bin, which the instances of a

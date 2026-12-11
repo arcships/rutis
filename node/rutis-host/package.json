@@ -14,7 +14,11 @@
   "bin": {
     "rutis-host": "bin/rutis-host.mjs"
   },
-  "files": ["bin"],
+  "exports": {
+    "./ops-client": "./src/ops-client.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": ["bin", "src", "native"],
   "engines": {
     "node": ">=22"
   },
