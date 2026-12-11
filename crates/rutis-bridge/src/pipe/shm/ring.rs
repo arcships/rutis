@@ -1,10 +1,12 @@
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::ptr;
 use std::sync::atomic::{fence, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use crate::channel::{ChannelError, Close, Closer, Receiver, Sender};
+use crate::channel::{ChannelError, Close, Closer, Receiver, RecvIntoOutcome, RecvOutcome, Sender};
 
 use super::{wake_signal, Mapping, ShmCloser, CLOSED_DONE, CLOSED_OPEN, SPIN_ITERS};
 
@@ -218,16 +220,30 @@ impl ShmReceiver {
         Ok(None)
     }
 
-    fn wait_available(&mut self, read_pos: u64) -> Result<Option<u64>, ChannelError> {
+    fn wait_available_bounded(
+        &mut self,
+        read_pos: u64,
+        deadline: Option<Instant>,
+    ) -> Result<WaitState, ChannelError> {
         let (prod, cons, _) = self.mapping.ring_ptrs(self.dir);
         loop {
             if let Some(res) = self.poll_available(read_pos)? {
-                return Ok(res);
+                return Ok(res.map_or(WaitState::Closed, WaitState::Ready));
+            }
+            if let Some(limit) = deadline {
+                if Instant::now() >= limit {
+                    return Ok(WaitState::Timeout);
+                }
             }
             for _ in 0..SPIN_ITERS {
                 std::hint::spin_loop();
                 if let Some(res) = self.poll_available(read_pos)? {
-                    return Ok(res);
+                    return Ok(res.map_or(WaitState::Closed, WaitState::Ready));
+                }
+            }
+            if let Some(limit) = deadline {
+                if Instant::now() >= limit {
+                    return Ok(WaitState::Timeout);
                 }
             }
             cons.reader_sleeping.store(1, Ordering::Release);
@@ -235,7 +251,7 @@ impl ShmReceiver {
             match self.poll_available(read_pos) {
                 Ok(Some(res)) => {
                     cons.reader_sleeping.store(0, Ordering::Release);
-                    return Ok(res);
+                    return Ok(res.map_or(WaitState::Closed, WaitState::Ready));
                 }
                 Err(err) => {
                     cons.reader_sleeping.store(0, Ordering::Release);
@@ -243,42 +259,84 @@ impl ShmReceiver {
                 }
                 Ok(None) => {}
             }
-            let mut drain = [0u8; 64];
-            let wake = self.wake.read(&mut drain);
-            cons.reader_sleeping.store(0, Ordering::Release);
-            match wake {
-                Ok(0) => {
-                    if let Some(res) = self.poll_available(read_pos)? {
-                        return Ok(res);
+            let wait_ms: libc::c_int = match deadline {
+                None => -1,
+                Some(limit) => {
+                    let now = Instant::now();
+                    if now >= limit {
+                        cons.reader_sleeping.store(0, Ordering::Release);
+                        return Ok(WaitState::Timeout);
                     }
-                    return Ok(None);
+                    (limit - now).as_millis().clamp(1, i32::MAX as u128) as libc::c_int
                 }
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => {
+            };
+            let mut pfd = libc::pollfd {
+                fd: self.wake.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: single stack-allocated `pollfd` over open `UnixStream` fd.
+            let polled = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+            if polled == 0 {
+                cons.reader_sleeping.store(0, Ordering::Release);
+                if let Some(res) = self.poll_available(read_pos)? {
+                    return Ok(res.map_or(WaitState::Closed, WaitState::Ready));
+                }
+                return Ok(WaitState::Timeout);
+            }
+            if polled < 0 {
+                let err = io::Error::last_os_error();
+                cons.reader_sleeping.store(0, Ordering::Release);
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if let Some(res) = self.poll_available(read_pos)? {
+                    return Ok(res.map_or(WaitState::Closed, WaitState::Ready));
+                }
+                let code = prod.closed.load(Ordering::Acquire);
+                return match code {
+                    CLOSED_DONE => Ok(WaitState::Closed),
+                    other => Err(self.mapping.read_close_error(other)),
+                };
+            }
+            let mut drain = [0u8; 64];
+            // SAFETY: non-blocking drain after `poll` reported readiness or hangup.
+            let n = unsafe {
+                libc::recv(
+                    self.wake.as_raw_fd(),
+                    drain.as_mut_ptr().cast(),
+                    drain.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            cons.reader_sleeping.store(0, Ordering::Release);
+            if n == 0 {
+                if let Some(res) = self.poll_available(read_pos)? {
+                    return Ok(res.map_or(WaitState::Closed, WaitState::Ready));
+                }
+                return Ok(WaitState::Closed);
+            }
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::WouldBlock
+                    && err.kind() != io::ErrorKind::Interrupted
+                {
                     if let Some(res) = self.poll_available(read_pos)? {
-                        return Ok(res);
+                        return Ok(res.map_or(WaitState::Closed, WaitState::Ready));
                     }
                     let code = prod.closed.load(Ordering::Acquire);
                     return match code {
-                        CLOSED_DONE => Ok(None),
+                        CLOSED_DONE => Ok(WaitState::Closed),
                         other => Err(self.mapping.read_close_error(other)),
                     };
                 }
             }
         }
     }
-}
 
-impl Receiver for ShmReceiver {
-    fn recv(&mut self) -> Result<Option<Vec<u8>>, ChannelError> {
+    fn peek_frame_len(&self, read_pos: u64, write_pos: u64) -> Result<usize, ChannelError> {
         let cap = self.mapping.ring_cap;
-        let (_, cons, _) = self.mapping.ring_ptrs(self.dir);
-        let read_pos = cons.read_pos.load(Ordering::Relaxed);
-        let Some(write_pos) = self.wait_available(read_pos)? else {
-            return Ok(None);
-        };
-        let (prod, cons, data) = self.mapping.ring_ptrs(self.dir);
+        let (_, _, data) = self.mapping.ring_ptrs(self.dir);
         let mut header = [0u8; 4];
         Self::read_ring_bytes(data, cap, read_pos, &mut header);
         let len = u32::from_le_bytes(header) as usize;
@@ -287,15 +345,102 @@ impl Receiver for ShmReceiver {
                 reason: "corrupted shared memory frame length".into(),
             });
         }
-        let mut msg = vec![0u8; len];
-        Self::read_ring_bytes(data, cap, read_pos + 4, &mut msg);
+        Ok(len)
+    }
+
+    fn consume_frame_into(&mut self, read_pos: u64, dst: &mut [u8]) {
+        let cap = self.mapping.ring_cap;
+        let (prod, cons, data) = self.mapping.ring_ptrs(self.dir);
+        Self::read_ring_bytes(data, cap, read_pos + 4, dst);
         cons.read_pos
-            .store(read_pos + 4 + len as u64, Ordering::Release);
+            .store(read_pos + 4 + dst.len() as u64, Ordering::Release);
         fence(Ordering::SeqCst);
         if prod.writer_sleeping.load(Ordering::Acquire) != 0 {
             wake_signal(&self.wake);
         }
+    }
+}
+
+enum WaitState {
+    Ready(u64),
+    Closed,
+    Timeout,
+}
+
+impl Receiver for ShmReceiver {
+    fn recv(&mut self) -> Result<Option<Vec<u8>>, ChannelError> {
+        let (_, cons, _) = self.mapping.ring_ptrs(self.dir);
+        let read_pos = cons.read_pos.load(Ordering::Relaxed);
+        let WaitState::Ready(write_pos) = self.wait_available_bounded(read_pos, None)? else {
+            return Ok(None);
+        };
+        let len = self.peek_frame_len(read_pos, write_pos)?;
+        let mut msg = vec![0u8; len];
+        self.consume_frame_into(read_pos, &mut msg);
         Ok(Some(msg))
+    }
+
+    fn try_recv(&mut self) -> Result<RecvOutcome, ChannelError> {
+        let (_, cons, _) = self.mapping.ring_ptrs(self.dir);
+        let read_pos = cons.read_pos.load(Ordering::Relaxed);
+        let Some(avail) = self.poll_available(read_pos)? else {
+            return Ok(RecvOutcome::Timeout);
+        };
+        let Some(write_pos) = avail else {
+            return Ok(RecvOutcome::Closed);
+        };
+        let len = self.peek_frame_len(read_pos, write_pos)?;
+        let mut msg = vec![0u8; len];
+        self.consume_frame_into(read_pos, &mut msg);
+        Ok(RecvOutcome::Frame(msg))
+    }
+
+    fn recv_timeout(&mut self, timeout: Duration) -> Result<RecvOutcome, ChannelError> {
+        if timeout.is_zero() {
+            return self.try_recv();
+        }
+        let (_, cons, _) = self.mapping.ring_ptrs(self.dir);
+        let read_pos = cons.read_pos.load(Ordering::Relaxed);
+        match self.wait_available_bounded(read_pos, Some(Instant::now() + timeout))? {
+            WaitState::Closed => Ok(RecvOutcome::Closed),
+            WaitState::Timeout => Ok(RecvOutcome::Timeout),
+            WaitState::Ready(write_pos) => {
+                let len = self.peek_frame_len(read_pos, write_pos)?;
+                let mut msg = vec![0u8; len];
+                self.consume_frame_into(read_pos, &mut msg);
+                Ok(RecvOutcome::Frame(msg))
+            }
+        }
+    }
+
+    fn recv_into(
+        &mut self,
+        dst: &mut [u8],
+        timeout: Option<Duration>,
+    ) -> Result<RecvIntoOutcome, ChannelError> {
+        let (_, cons, _) = self.mapping.ring_ptrs(self.dir);
+        let read_pos = cons.read_pos.load(Ordering::Relaxed);
+        let write_pos = match timeout {
+            Some(dur) if dur.is_zero() => match self.poll_available(read_pos)? {
+                None => return Ok(RecvIntoOutcome::Timeout),
+                Some(None) => return Ok(RecvIntoOutcome::Closed),
+                Some(Some(wp)) => wp,
+            },
+            other => {
+                let deadline = other.map(|dur| Instant::now() + dur);
+                match self.wait_available_bounded(read_pos, deadline)? {
+                    WaitState::Closed => return Ok(RecvIntoOutcome::Closed),
+                    WaitState::Timeout => return Ok(RecvIntoOutcome::Timeout),
+                    WaitState::Ready(wp) => wp,
+                }
+            }
+        };
+        let len = self.peek_frame_len(read_pos, write_pos)?;
+        if len > dst.len() {
+            return Ok(RecvIntoOutcome::TooSmall { needed: len });
+        }
+        self.consume_frame_into(read_pos, &mut dst[..len]);
+        Ok(RecvIntoOutcome::Frame(len))
     }
 
     fn supports_binary_framing(&self) -> bool {

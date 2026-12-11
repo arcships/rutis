@@ -146,6 +146,17 @@ impl Host {
 
     /// [`Host::start`], with what an embedding program adds.
     pub async fn start_with(config: &HostConfig, embedding: Embedding) -> Result<Self, Error> {
+        Self::start_with_npm_runtime(config, embedding, None).await
+    }
+
+    /// Like [`Host::start_with`], additionally naming a runtime row whose
+    /// session resolves unprefixed npm/module names (for example an attached
+    /// in-process Node or Bun runtime).
+    pub async fn start_with_npm_runtime(
+        config: &HostConfig,
+        embedding: Embedding,
+        npm_runtime: Option<&str>,
+    ) -> Result<Self, Error> {
         config.check_listener_tokens()?;
         // Event failures print as the protocol says (`rutis: listener of
         // <name> in <where> failed: <ErrorName>: <message>`); the rest as
@@ -268,10 +279,16 @@ impl Host {
         // The rows `<row>:<plugin>` (a connection row's, a local runtime's),
         // and with a Node runtime the names no runtime prefixes. Last: a
         // name another resolver takes stays theirs.
-        let node = mount.runtimes.iter().any(|(name, _)| name == "node");
-        let sessions = Arc::new(match node {
-            true => SessionResolver::npm(mount.catalog, "node"),
-            false => SessionResolver::new(mount.catalog),
+        let npm_row = npm_runtime.or_else(|| {
+            mount
+                .runtimes
+                .iter()
+                .any(|(name, _)| name == "node")
+                .then_some("node")
+        });
+        let sessions = Arc::new(match npm_row {
+            Some(row) => SessionResolver::npm(mount.catalog, row),
+            None => SessionResolver::new(mount.catalog),
         });
         for (_, handle) in &mount.runtimes {
             sessions.runtime(handle.clone());
@@ -457,6 +474,16 @@ impl Host {
             .dispose()
             .await
             .map_err(|error| format!("stopping the {name} runtime: {error}"))
+    }
+
+    /// Attach an in-process runtime plugin under `name`, registering its
+    /// [`RuntimeHandle`] with the loader's [`SessionResolver`] so `<name>:<plugin>`
+    /// rows resolve and track readiness identically to spawned local runtimes.
+    pub fn attach_runtime(&mut self, name: String, handle: RuntimeHandle, fiber: FiberView) {
+        self.sessions.runtime(handle.clone());
+        self.sessions.follow_row(&name);
+        self.runtimes.push((name.clone(), handle));
+        self.fibers.push((name, fiber));
     }
 
     /// Wait until every runtime runs and its rows may start, or say which
