@@ -37,6 +37,7 @@
 | 查插件能做什么、值怎样传递 | [插件 API](plugin-api.md) |
 | 在插件之间（任何语言、任何进程、任何节点）收发事件 | [插件 API：事件](plugin-api.md#事件) |
 | 在 Rust 应用里加载插件：API 参考 | [在 Rust 应用里嵌入](rust-host.md) |
+| 用 C ABI 在进程内调用 rutis 或用共享内存通道跨进程传输 | [C ABI 与共享内存通道](c-abi-and-shm.md) |
 | 把多台机器连起来 | [连接节点](nodes.md) |
 | 让已有的 Cordis 应用和 rutis 互通，或在 Rust 里挂载 Cordis 插件 | [Cordis](cordis.md) |
 | 判断一个 Cordis 插件能不能不改就挂载：五种事件方式、`bail`、`intercept`、`ctx.set`、代理、同步等待、卸载、跨进程 | [Cordis 兼容边界](cordis-boundaries.md) |

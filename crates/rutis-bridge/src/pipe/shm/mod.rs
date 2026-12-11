@@ -2,8 +2,22 @@
 //!
 //! Uses an anonymous unlinked POSIX shared-memory mapping (`mmap(MAP_SHARED)`)
 //! containing two cache-line-isolated SPSC ring buffers (one per direction)
-//! paired with a `UnixStream` for idle sleep/wakeup and instant peer-exit
-//! detection. When active, messages cross between processes with zero syscalls.
+//! paired with two unidirectional `UnixStream` wakeup sockets for idle sleep
+//! and peer-exit detection. When active, framed messages cross between
+//! processes with zero syscalls.
+//!
+//! # Entry Points
+//!
+//! - [`pair`] / [`pair_with_capacity`]: in-process or post-`fork` paired
+//!   [`Channel`](crate::channel::Channel) endpoints.
+//! - [`create_cross_process`]: creates the host [`Channel`](crate::channel::Channel)
+//!   together with the peer `OwnedFd` (backing shared memory) and peer
+//!   `(send_wake, recv_wake)` `UnixStream`s to pass across `exec` or `SCM_RIGHTS`.
+//! - [`attach_peer`]: maps the peer endpoint from `shm_fd` (borrowed only during
+//!   `mmap`) and takes ownership of `(send_wake, recv_wake)`.
+//!
+//! Available on Unix targets (`#[cfg(unix)]`). See
+//! `docs/guide/c-abi-and-shm.md` and `docs/guide/c-abi-and-shm.en.md`.
 
 #![cfg(unix)]
 

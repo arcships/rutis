@@ -16,6 +16,7 @@ extern "C" {
 #define RUTIS_ERR_CLOSED -4
 #define RUTIS_ERR_INVALID -5
 #define RUTIS_ERR_BUFFER_TOO_SMALL -6
+#define RUTIS_ERR_REENTRANT -7
 
 typedef struct RutisRuntime RutisRuntime;
 typedef struct RutisShmChannel RutisShmChannel;
@@ -133,6 +134,18 @@ int32_t rutis_service_call_raw(
 
 /* Cross-process shared-memory ring channel bindings (Unix) */
 int32_t rutis_shm_pair(RutisShmChannel **out_a, RutisShmChannel **out_b);
+/* Create host endpoint + peer fds (pass ring_cap == 0 for default 8 MiB).
+ * On RUTIS_OK: caller owns *out_host (free via rutis_shm_free) and the three
+ * peer fds. Pass peer_send_wake_fd and peer_recv_wake_fd to rutis_shm_attach
+ * (which takes ownership); peer_shm_fd is borrowed during mmap and should be
+ * closed by the caller after rutis_shm_attach returns. */
+int32_t rutis_shm_create(
+    size_t ring_cap,
+    RutisShmChannel **out_host,
+    int32_t *out_peer_shm_fd,
+    int32_t *out_peer_send_wake_fd,
+    int32_t *out_peer_recv_wake_fd
+);
 RutisShmChannel *rutis_shm_attach(int32_t shm_fd, int32_t send_wake_fd, int32_t recv_wake_fd);
 int32_t rutis_shm_send(RutisShmChannel *ch, const uint8_t *data, size_t len);
 int32_t rutis_shm_recv(RutisShmChannel *ch, RutisBuf *out_msg);

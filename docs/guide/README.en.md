@@ -37,6 +37,7 @@ Choose by what you want to do.
 | Look up the plugin API and value passing rules | [Plugin API](plugin-api.en.md) |
 | Send and receive events between plugins (any language, process or node) | [Plugin API: events](plugin-api.en.md#events) |
 | Load plugins in a Rust application: the API reference | [Embed in a Rust application](rust-host.en.md) |
+| Call rutis in-process via C ABI or transfer frames over shared memory | [C ABI and shared-memory channel](c-abi-and-shm.en.md) |
 | Connect machines | [Connect nodes](nodes.en.md) |
 | Connect an existing Cordis application to rutis, or mount Cordis plugins in Rust | [Cordis](cordis.en.md) |
 | Decide whether a Cordis plugin can be mounted unchanged: the five modes, `bail`, `intercept`, `ctx.set`, proxies, synchronous waits, unloading, processes | [Cordis compatibility boundaries](cordis-boundaries.en.md) |
