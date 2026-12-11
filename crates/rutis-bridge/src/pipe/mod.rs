@@ -25,6 +25,8 @@ pub fn framed(
 ) -> Channel {
     lines::channel(read, write, closer)
 }
+#[cfg(unix)]
+pub mod shm;
 pub(crate) mod spawn;
 #[cfg(unix)]
 pub(crate) mod unix;

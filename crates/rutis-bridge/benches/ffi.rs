@@ -449,4 +449,156 @@ fn main() {
         drop(sess_b);
         drop(svc_plugin);
     }
+
+    // 4. Shared-memory ring buffer transport (pipe::shm::pair)
+    #[cfg(unix)]
+    {
+        let bytes_20mb = vec![0xCDu8; 20 << 20];
+        let payload_16kb = make_payload_16kb();
+        let sample_ev = FanoutEvent {
+            seq: 1,
+            label: "fanout_payload".into(),
+        };
+        let (shm_a, shm_b) = pipe::shm::pair().unwrap();
+        let (sconn_a, _sconn_b) = rt.block_on(open_pair(shm_a, shm_b));
+
+        measure_samples("shm_rpc_small_sync", 200, 2000 * scale, |i| {
+            let args = Value::List(vec![Value::Data(serde_json::json!(i))]);
+            let res = sconn_a.invoke("", "echo_sync", args).unwrap();
+            black_box(res);
+        });
+
+        measure_samples("shm_rpc_small_async", 200, 2000 * scale, |i| {
+            let args = Value::List(vec![Value::Data(serde_json::json!(i))]);
+            let res = rt.block_on(async {
+                sconn_a
+                    .invoke_settled("", "echo_async", args)
+                    .unwrap()
+                    .await
+                    .unwrap()
+            });
+            black_box(res);
+        });
+
+        measure_samples("shm_rpc_bytes_1mb", 5, 40 * scale, |_| {
+            let args = Value::List(vec![Value::Bytes(bytes_1mb.clone())]);
+            let res = rt.block_on(async {
+                sconn_a
+                    .invoke_settled("", "bytes_echo", args)
+                    .unwrap()
+                    .await
+                    .unwrap()
+            });
+            black_box(res);
+        });
+
+        measure_samples("shm_rpc_bytes_20mb", 1, 5 * scale, |_| {
+            let args = Value::List(vec![Value::Bytes(bytes_20mb.clone())]);
+            let res = rt.block_on(async {
+                sconn_a
+                    .invoke_settled("", "bytes_echo", args)
+                    .unwrap()
+                    .await
+                    .unwrap()
+            });
+            black_box(res);
+        });
+
+        let (ss_a, ss_b) = pipe::shm::pair().unwrap();
+        let shost = Ctx::root().unwrap();
+        let speer = Ctx::root().unwrap();
+        shost
+            .provide(LocalId(PeerId::new("host").unwrap()))
+            .unwrap();
+        speer
+            .provide(LocalId(PeerId::new("peer").unwrap()))
+            .unwrap();
+        let ssvc = speer.plugin(MarkedEchoPlugin);
+        rt.block_on(async { (&ssvc).await.unwrap() });
+        let ssess_a = shost.plugin(Session::new(ss_a));
+        let ssess_b = speer.plugin(Session::new(ss_b));
+        rt.block_on(async {
+            let (ra, rb) = tokio::join!(&ssess_a, &ssess_b);
+            ra.unwrap();
+            rb.unwrap();
+        });
+        rt.block_on(wait_for_service(&shost, "marked_echo"));
+
+        measure_samples("shm_session_marked_small_async", 200, 2000 * scale, |i| {
+            let out: u64 = rt
+                .block_on(call_service(
+                    &shost,
+                    "marked_echo",
+                    "echoSmall",
+                    (i as u64, 7u64),
+                ))
+                .unwrap();
+            black_box(out);
+        });
+
+        measure_samples("shm_session_marked_json_16kb", 50, 500 * scale, |_| {
+            let out: RecordPayload = rt
+                .block_on(call_service(
+                    &shost,
+                    "marked_echo",
+                    "echoRecord",
+                    (payload_16kb.clone(),),
+                ))
+                .unwrap();
+            black_box(out);
+        });
+
+        let mut sdisposers = Vec::with_capacity(100);
+        for idx in 0..100usize {
+            if idx == 99 {
+                sdisposers.push(
+                    speer
+                        .on_sync::<FanoutEvent>(
+                            move |ev: Arc<FanoutEvent>, _: SyncCall<'_, FanoutEvent>| {
+                                Ok(Some(ev.seq))
+                            },
+                        )
+                        .unwrap(),
+                );
+            } else {
+                sdisposers.push(
+                    speer
+                        .on_sync::<FanoutEvent>(
+                            move |_ev: Arc<FanoutEvent>, _: SyncCall<'_, FanoutEvent>| Ok(None),
+                        )
+                        .unwrap(),
+                );
+            }
+        }
+        rt.block_on(wait_for_listeners(&shost, 100));
+
+        measure_samples("shm_session_fanout_100_bail", 5, 50 * scale, |i| {
+            let mut ev = sample_ev.clone();
+            ev.seq = i as u64;
+            let out = shost.bail(ev).unwrap();
+            assert_eq!(out, Some(i as u64));
+            black_box(out);
+        });
+
+        measure_samples("shm_session_fanout_100_serial", 5, 50 * scale, |i| {
+            let mut ev = sample_ev.clone();
+            ev.seq = i as u64;
+            let out = rt.block_on(shost.serial(ev)).unwrap();
+            assert_eq!(out, Some(i as u64));
+            black_box(out);
+        });
+
+        measure_samples("shm_session_fanout_100_parallel", 5, 50 * scale, |i| {
+            let mut ev = sample_ev.clone();
+            ev.seq = i as u64;
+            rt.block_on(shost.parallel(ev)).unwrap();
+        });
+
+        for d in sdisposers {
+            rt.block_on(d.dispose()).unwrap();
+        }
+        drop(ssess_a);
+        drop(ssess_b);
+        drop(ssvc);
+    }
 }
