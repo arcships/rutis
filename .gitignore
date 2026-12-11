@@ -1,6 +1,6 @@
 /target
 /.rutis
-host/
+/host/
 node_modules/
 
 # Logo promo art and exploration kept locally, not part of the tracked set.
