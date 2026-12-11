@@ -8,14 +8,12 @@ rust-version.workspace = true
 description = "Additive in-process C-ABI and shared-memory transport FFI for rutis."
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-rutis = { path = "../rutis" }
+futures-util = "0.3"
 rutis-bridge = { path = "../rutis-bridge" }
+rutis-ops = { path = "../rutis-ops" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { workspace = true }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"

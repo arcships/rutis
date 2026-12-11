@@ -1,415 +1,399 @@
-//! Additive in-process C-ABI and cross-process shared-memory FFI for `rutis`.
+//! Stable `#[repr(C)]` multi-language FFI adapter over `rutis-ops`.
 //!
-//! Exposes a stable `#[repr(C)]` interface (`include/rutis_ffi.h`) usable from
-//! C, Python (`ctypes`/`cffi`), Bun (`bun:ffi`), Node, Go (`cgo`), and Swift.
-//! All event dispatches route through `rutis::EventBus` without bypassing host
-//! listener ordering, disposal, or dispatch modes.
-//!
-//! # Threading, Ownership, and Reentrancy
-//!
-//! - **Callback thread**: `RutisRuntime` embeds a `current_thread` Tokio
-//!   runtime. Every `RutisEventCb` and `RutisServiceCb` runs synchronously on
-//!   the calling thread of the dispatch/call.
-//! - **Buffer ownership**: Output buffers (`RutisBuf`) returned by
-//!   `rutis_bail_raw`, `rutis_serial_raw`, `rutis_service_call_raw`, and
-//!   `rutis_shm_recv` are Rust-allocated and must be freed once via
-//!   `rutis_buf_free`. Buffers written to `*out_result` inside a callback must
-//!   be allocated via `rutis_buf_alloc`; ownership transfers to `rutis-ffi` when
-//!   the callback returns.
-//! - **Reentrancy**: Callbacks may safely call `rutis_on_sync`, `rutis_off`,
-//!   `rutis_bail_raw`, `rutis_bail_raw_into`, `rutis_serial_raw`,
-//!   `rutis_parallel_raw`, `rutis_emit_raw`, `rutis_service_*`, and
-//!   `rutis_runtime_free`:
-//!   - `rutis_serial_raw` and `rutis_parallel_raw` poll inline without nesting
-//!     `Runtime::block_on`; synchronous FFI listeners complete immediately, and
-//!     any async listener that suspends returns [`RUTIS_ERR_REENTRANT`].
-//!   - `rutis_emit_raw` validates and enqueues synchronously on the FIFO queue,
-//!     draining before the outermost FFI call returns.
-//!   - `rutis_off` withdraws the listener from the bus immediately and completes
-//!     or queues cleanup for drain before the outermost FFI call returns.
-//!   - `rutis_runtime_free` defers deallocation until the outermost active FFI
-//!     call returns; subsequent calls on that runtime return [`RUTIS_ERR_CLOSED`].
-//! - See `docs/guide/c-abi-and-shm.md` and `docs/guide/c-abi-and-shm.en.md` for
-//!   full usage guides.
+//! Exposes one unified handle space (`uint64_t`), per-call heap-allocated
+//! [`RutisError`] envelopes, schema-driven JSON control-plane operations
+//! ([`rutis_call`], [`rutis_stream`], [`rutis_stream_open`]), and zero-JSON
+//! batched binary data-plane primitives ([`channel_abi`], [`fast_abi`]).
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
-use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
-use std::slice;
-use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, RwLock};
-use std::task::{Context, Poll, Waker};
+use std::sync::OnceLock;
+use std::time::Duration;
 
-use rutis::host::CtxHost;
-use rutis::{Ctx, Disposer};
+use futures_util::StreamExt;
+use rutis_ops::channel::timeout_err;
+use rutis_ops::dispatch::Dispatcher;
+use rutis_ops::envelope::{codes, OpsError};
+use rutis_ops::frame::FrameStream;
+use rutis_ops::handle::{HandleId, Owner};
+use rutis_ops::manifest::manifest_json;
+use rutis_ops::op::ABI_VERSION;
+use tokio::runtime::Runtime;
 
-mod events_ffi;
-mod services_ffi;
-#[cfg(unix)]
-mod shm_ffi;
+mod channel_abi;
+mod fast_abi;
+mod types;
 
-pub use events_ffi::{
-    rutis_bail_raw, rutis_bail_raw_into, rutis_emit_raw, rutis_off, rutis_on_sync,
-    rutis_parallel_raw, rutis_serial_raw, RutisEventCb,
+pub use channel_abi::*;
+pub use fast_abi::*;
+pub use types::{RutisBytes, RutisError};
+
+use types::{
+    catch_ffi, clear_err, extract_inline_abort, finish_status, read_c_str_opt, read_c_str_req,
+    sanitize_cstring, write_err,
 };
-pub use services_ffi::{
-    rutis_service_call_raw, rutis_service_register_raw, rutis_service_unregister, RutisServiceCb,
-};
-#[cfg(unix)]
-pub use shm_ffi::{
-    rutis_shm_attach, rutis_shm_close, rutis_shm_create, rutis_shm_free, rutis_shm_pair,
-    rutis_shm_recv, rutis_shm_send, RutisShmChannel,
-};
 
-pub const RUTIS_OK: i32 = 0;
-pub const RUTIS_NO_RESULT: i32 = 1;
-pub const RUTIS_ERR_NULL: i32 = -1;
-pub const RUTIS_ERR_UTF8: i32 = -2;
-pub const RUTIS_ERR_RUNTIME: i32 = -3;
-pub const RUTIS_ERR_CLOSED: i32 = -4;
-pub const RUTIS_ERR_INVALID: i32 = -5;
-pub const RUTIS_ERR_BUFFER_TOO_SMALL: i32 = -6;
-pub const RUTIS_ERR_REENTRANT: i32 = -7;
+static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+static DISPATCHER: OnceLock<Dispatcher> = OnceLock::new();
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct RutisBuf {
-    pub ptr: *mut u8,
-    pub len: usize,
-    pub cap: usize,
+pub(crate) fn runtime() -> &'static Runtime {
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("rutis-ffi")
+            .build()
+            .expect("initialize rutis-ffi multi-thread Tokio runtime")
+    })
 }
 
-impl RutisBuf {
-    pub const EMPTY: Self = Self {
-        ptr: ptr::null_mut(),
-        len: 0,
-        cap: 0,
-    };
-
-    pub(crate) fn from_vec(mut vec: Vec<u8>) -> Self {
-        let out = Self {
-            ptr: vec.as_mut_ptr(),
-            len: vec.len(),
-            cap: vec.capacity(),
-        };
-        std::mem::forget(vec);
-        out
-    }
-
-    pub(crate) unsafe fn into_vec(self) -> Vec<u8> {
-        if self.ptr.is_null() {
-            Vec::new()
-        } else {
-            unsafe { Vec::from_raw_parts(self.ptr, self.len, self.cap) }
-        }
-    }
+pub(crate) fn dispatcher() -> &'static Dispatcher {
+    DISPATCHER.get_or_init(Dispatcher::new)
 }
 
-pub(crate) struct SendPtr(pub(crate) *mut c_void);
-impl SendPtr {
-    #[inline]
-    pub(crate) fn as_ptr(&self) -> *mut c_void {
-        self.0
-    }
-}
-// SAFETY: foreign caller guarantees `user_data` validity across callback lifetime.
-unsafe impl Send for SendPtr {}
-unsafe impl Sync for SendPtr {}
-
-pub(crate) struct ServiceEntry {
-    pub(crate) cb: RutisServiceCb,
-    pub(crate) user_data: SendPtr,
-}
-
-#[derive(Default)]
-pub(crate) struct LifecycleState {
-    pub(crate) active_calls: usize,
-    pub(crate) deferred_free: bool,
-}
-
-pub struct RutisRuntime {
-    pub(crate) tokio: tokio::runtime::Runtime,
-    pub(crate) ctx: Ctx,
-    pub(crate) next_id: AtomicU64,
-    pub(crate) listeners: Mutex<HashMap<u64, Disposer>>,
-    pub(crate) services: RwLock<HashMap<String, Arc<ServiceEntry>>>,
-    pub(crate) lifecycle: Mutex<LifecycleState>,
-    pub(crate) reentrant_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-}
-
-pub(crate) struct CallGuard {
-    rt: *mut RutisRuntime,
-}
-
-impl CallGuard {
-    /// Enter an active FFI call on `rt`. Returns `RUTIS_ERR_NULL` for null or
-    /// `RUTIS_ERR_CLOSED` if `rutis_runtime_free` has already been requested.
-    pub(crate) unsafe fn enter(rt: *mut RutisRuntime) -> Result<Self, i32> {
-        let Some(r) = (unsafe { rt.as_ref() }) else {
-            set_last_error("null RutisRuntime");
-            return Err(RUTIS_ERR_NULL);
-        };
-        let mut st = r.lifecycle.lock().unwrap();
-        if st.deferred_free {
-            set_last_error("RutisRuntime is closing");
-            return Err(RUTIS_ERR_CLOSED);
-        }
-        st.active_calls += 1;
-        drop(st);
-        Ok(Self { rt })
-    }
-
-    #[inline]
-    pub(crate) fn rt(&self) -> &RutisRuntime {
-        // SAFETY: `active_calls >= 1` prevents `rutis_runtime_free` from
-        // deallocating `self.rt` until `CallGuard::drop` runs.
-        unsafe { &*self.rt }
-    }
-}
-
-impl Drop for CallGuard {
-    fn drop(&mut self) {
-        let should_free = {
-            let r = unsafe { &*self.rt };
-            let mut st = r.lifecycle.lock().unwrap();
-            st.active_calls -= 1;
-            st.active_calls == 0 && st.deferred_free
-        };
-        if should_free {
-            // SAFETY: last active call ended after `rutis_runtime_free`
-            // transferred ownership to the deferred path.
-            free_runtime_owned(unsafe { Box::from_raw(self.rt) });
-        }
-    }
-}
-
-pub(crate) fn in_tokio_context() -> bool {
-    tokio::runtime::Handle::try_current().is_ok()
-}
-
-pub(crate) fn push_reentrant_task(rt: &RutisRuntime, handle: tokio::task::JoinHandle<()>) {
-    rt.reentrant_tasks.lock().unwrap().push(handle);
-}
-
-pub(crate) async fn drain_reentrant_work(rt: &RutisRuntime) {
-    loop {
-        let handles: Vec<_> = {
-            let mut guard = rt.reentrant_tasks.lock().unwrap();
-            if guard.is_empty() {
-                break;
-            }
-            std::mem::take(&mut *guard)
-        };
-        for handle in handles {
-            let _ = handle.await;
-        }
-    }
-}
-
-pub(crate) fn drain_if_outermost(rt: &RutisRuntime) {
-    if in_tokio_context() {
-        return;
-    }
-    let has_work = !rt.reentrant_tasks.lock().unwrap().is_empty();
-    if has_work {
-        rt.tokio.block_on(drain_reentrant_work(rt));
-    }
-}
-
-/// Drive `fut` to completion on `rt`.
-/// - Outside any Tokio runtime context: runs `rt.tokio.block_on` and drains
-///   any queued reentrant background work before returning.
-/// - Inside a Tokio runtime context (reentrant callback): polls `fut` inline
-///   without nesting `block_on`. Synchronous FFI listeners complete `Ready`
-///   immediately; an async future that genuinely suspends returns
-///   `Err(RUTIS_ERR_REENTRANT)` instead of panicking.
-pub(crate) fn run_future<F, T>(rt: &RutisRuntime, fut: F) -> Result<T, i32>
+pub(crate) fn block_on_ffi<F: std::future::Future + Send>(fut: F) -> F::Output
 where
-    F: Future<Output = T>,
+    F::Output: Send,
 {
-    if in_tokio_context() {
-        let mut fut = std::pin::pin!(fut);
-        let mut cx = Context::from_waker(Waker::noop());
-        match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(out) => Ok(out),
-            Poll::Pending => {
-                set_last_error("async operation cannot block reentrantly from inside a callback");
-                Err(RUTIS_ERR_REENTRANT)
-            }
-        }
+    let rt = runtime();
+    if tokio::runtime::Handle::try_current().is_err() {
+        rt.block_on(fut)
     } else {
-        let out = rt.tokio.block_on(async move {
-            let out = fut.await;
-            drain_reentrant_work(rt).await;
-            out
-        });
-        Ok(out)
+        std::thread::scope(|scope| scope.spawn(|| rt.block_on(fut)).join().unwrap())
     }
 }
 
-pub(crate) fn catch_ffi_status(f: impl FnOnce() -> i32) -> i32 {
-    match catch_unwind(AssertUnwindSafe(f)) {
-        Ok(code) => code,
-        Err(_) => {
-            set_last_error("unexpected Rust panic across FFI boundary");
-            RUTIS_ERR_RUNTIME
-        }
-    }
+/// Opaque pull-mode stream handle opened by [`rutis_stream_open`].
+pub struct RutisStream {
+    inner: FrameStream,
+    ended: bool,
 }
 
-fn free_runtime_owned(rt: Box<RutisRuntime>) {
-    let cleanup = move || {
-        let disposers: Vec<Disposer> = rt
-            .listeners
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, d)| d)
-            .collect();
-        rt.tokio.block_on(async {
-            drain_reentrant_work(&rt).await;
-            for d in disposers {
-                let _ = d.dispose().await;
-            }
-            drain_reentrant_work(&rt).await;
-        });
-        drop(rt);
-    };
-    if in_tokio_context() {
-        let _ = std::thread::spawn(cleanup).join();
-    } else {
-        cleanup();
-    }
-}
-
-thread_local! {
-    static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
-}
-
-pub(crate) fn set_last_error(msg: impl Into<String>) {
-    let text = msg.into().replace('\0', " ");
-    LAST_ERROR.with(|slot| {
-        *slot.borrow_mut() = CString::new(text).ok();
-    });
-}
-
-pub(crate) fn clear_last_error() {
-    LAST_ERROR.with(|slot| {
-        *slot.borrow_mut() = None;
-    });
-}
-
-pub(crate) unsafe fn read_utf8<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
-    if ptr.is_null() {
-        set_last_error("null string pointer");
-        return Err(RUTIS_ERR_NULL);
-    }
-    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
-    std::str::from_utf8(bytes).map_err(|e| {
-        set_last_error(format!("invalid UTF-8: {e}"));
-        RUTIS_ERR_UTF8
-    })
-}
-
-pub(crate) unsafe fn read_bytes<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], i32> {
-    if len == 0 {
-        return Ok(&[]);
-    }
-    if ptr.is_null() {
-        set_last_error("null payload pointer with non-zero length");
-        return Err(RUTIS_ERR_NULL);
-    }
-    Ok(unsafe { slice::from_raw_parts(ptr, len) })
-}
+pub type RutisStreamCallback = extern "C" fn(frame_json: *const c_char, userdata: *mut c_void);
 
 #[no_mangle]
-pub extern "C" fn rutis_buf_alloc(len: usize) -> RutisBuf {
-    RutisBuf::from_vec(vec![0u8; len])
+pub extern "C" fn rutis_abi_version() -> u32 {
+    ABI_VERSION
 }
 
-/// Free a buffer previously returned by `rutis-ffi`.
+/// Return a newly allocated NUL-terminated JSON string containing the canonical
+/// `rutis-ops` manifest (`abi_version`, `ops_version`, `digest`, `ops`, `schemas`).
+/// Free with [`rutis_free_string`].
+#[no_mangle]
+pub extern "C" fn rutis_manifest_json() -> *mut c_char {
+    sanitize_cstring(manifest_json()).into_raw()
+}
+
+/// Execute a unary `rutis-ops` control-plane operation.
 ///
 /// # Safety
-/// `buf` must be empty or returned by `rutis_buf_alloc` / a `rutis-ffi` call
-/// and must not be freed more than once.
+/// `op` and `params_json` (if non-null) must point to valid NUL-terminated
+/// UTF-8 strings; `out_err` may be null or a valid writable pointer.
 #[no_mangle]
-pub unsafe extern "C" fn rutis_buf_free(buf: RutisBuf) {
-    if !buf.ptr.is_null() && buf.cap > 0 {
-        drop(unsafe { buf.into_vec() });
+pub unsafe extern "C" fn rutis_call(
+    handle: u64,
+    op: *const c_char,
+    params_json: *const c_char,
+    out_err: *mut *mut RutisError,
+) -> *mut c_char {
+    unsafe { clear_err(out_err) };
+    let res = catch_ffi(|| {
+        let op_str = unsafe { read_c_str_req(op, "op") }?;
+        let params_str = unsafe { read_c_str_opt(params_json, "{}") }?;
+        let (clean_params, abort) = extract_inline_abort(params_str)?;
+        let json = block_on_ffi(dispatcher().call(
+            Owner::DEFAULT,
+            HandleId(handle),
+            op_str,
+            &clean_params,
+            abort,
+        ))?;
+        Ok(sanitize_cstring(&json).into_raw())
+    });
+    match res {
+        Ok(ptr) => ptr,
+        Err(err) => {
+            unsafe { write_err(out_err, err) };
+            ptr::null_mut()
+        }
     }
 }
 
-#[no_mangle]
-pub extern "C" fn rutis_last_error() -> *const c_char {
-    LAST_ERROR.with(|slot| match slot.borrow().as_ref() {
-        Some(cstr) => cstr.as_ptr(),
-        None => ptr::null(),
-    })
-}
-
-#[no_mangle]
-pub extern "C" fn rutis_runtime_new() -> *mut RutisRuntime {
-    clear_last_error();
-    let tokio = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            set_last_error(format!("failed to start tokio runtime: {e}"));
-            return ptr::null_mut();
-        }
-    };
-    let _enter = tokio.enter();
-    let ctx = match Ctx::root() {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            set_last_error(format!("failed to create root Ctx: {e}"));
-            return ptr::null_mut();
-        }
-    };
-    Box::into_raw(Box::new(RutisRuntime {
-        tokio,
-        ctx,
-        next_id: AtomicU64::new(1),
-        listeners: Mutex::new(HashMap::new()),
-        services: RwLock::new(HashMap::new()),
-        lifecycle: Mutex::new(LifecycleState::default()),
-        reentrant_tasks: Mutex::new(Vec::new()),
-    }))
-}
-
-/// Dispose registered listeners and free a [`RutisRuntime`].
-///
-/// If called reentrantly from inside an active FFI listener or service
-/// callback on `rt`, deallocation is deferred until the outermost FFI call on
-/// `rt` returns; further reentrant calls on `rt` return [`RUTIS_ERR_CLOSED`].
+/// Open a pull-mode server stream (`OpMode::Stream`).
 ///
 /// # Safety
-/// `rt` must be null or a pointer returned by [`rutis_runtime_new`] that is
-/// not used concurrently from another thread and has not already been freed.
+/// `op` and `params_json` (if non-null) must be valid NUL-terminated UTF-8
+/// strings; `out_err` may be null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn rutis_runtime_free(rt: *mut RutisRuntime) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        if rt.is_null() {
-            return;
+pub unsafe extern "C" fn rutis_stream_open(
+    handle: u64,
+    op: *const c_char,
+    params_json: *const c_char,
+    out_err: *mut *mut RutisError,
+) -> *mut RutisStream {
+    unsafe { clear_err(out_err) };
+    let res = catch_ffi(|| {
+        let op_str = unsafe { read_c_str_req(op, "op") }?;
+        let params_str = unsafe { read_c_str_opt(params_json, "{}") }?;
+        let (clean_params, abort) = extract_inline_abort(params_str)?;
+        let _enter = runtime().enter();
+        let inner = dispatcher().stream(
+            Owner::DEFAULT,
+            HandleId(handle),
+            op_str,
+            &clean_params,
+            abort,
+        );
+        Ok(Box::into_raw(Box::new(RutisStream {
+            inner,
+            ended: false,
+        })))
+    });
+    match res {
+        Ok(ptr) => ptr,
+        Err(err) => {
+            unsafe { write_err(out_err, err) };
+            ptr::null_mut()
         }
-        let defer = {
-            let r = unsafe { &*rt };
-            let mut st = r.lifecycle.lock().unwrap();
-            if st.deferred_free {
-                return;
-            }
-            st.deferred_free = true;
-            st.active_calls > 0
+    }
+}
+
+/// Pull the next JSON [`rutis_ops::frame::StreamFrame`] from `stream`, waiting
+/// up to `timeout_ms` (`u64::MAX` blocks indefinitely).
+///
+/// # Safety
+/// `stream` must be a live [`RutisStream`] pointer from [`rutis_stream_open`].
+#[no_mangle]
+pub unsafe extern "C" fn rutis_stream_next(
+    stream: *mut RutisStream,
+    timeout_ms: u64,
+    out_err: *mut *mut RutisError,
+) -> *mut c_char {
+    unsafe { clear_err(out_err) };
+    let res = catch_ffi(|| {
+        let Some(st) = (unsafe { stream.as_mut() }) else {
+            return Err(OpsError::invalid_params("null RutisStream pointer"));
         };
-        if defer {
-            set_last_error("rutis_runtime_free deferred until active callback returns");
-            return;
+        if st.ended {
+            return Ok(ptr::null_mut());
         }
-        free_runtime_owned(unsafe { Box::from_raw(rt) });
+        let next_frame = block_on_ffi(async {
+            if timeout_ms == u64::MAX {
+                Ok(st.inner.next().await)
+            } else {
+                tokio::time::timeout(Duration::from_millis(timeout_ms), st.inner.next())
+                    .await
+                    .map_err(|_| timeout_err())
+            }
+        })?;
+        let Some(frame) = next_frame else {
+            st.ended = true;
+            return Ok(ptr::null_mut());
+        };
+        if matches!(frame, rutis_ops::frame::StreamFrame::End { .. }) {
+            st.ended = true;
+        }
+        let text = serde_json::to_string(&frame).map_err(|e| {
+            OpsError::new(
+                codes::INTERNAL_ERROR,
+                "serialize_failed",
+                e.to_string(),
+                false,
+                None,
+            )
+        })?;
+        Ok(sanitize_cstring(&text).into_raw())
+    });
+    match res {
+        Ok(ptr) => ptr,
+        Err(err) => {
+            unsafe { write_err(out_err, err) };
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Free a [`RutisStream`] returned by [`rutis_stream_open`].
+///
+/// # Safety
+/// `stream` must be null or a live pointer returned by [`rutis_stream_open`].
+#[no_mangle]
+pub unsafe extern "C" fn rutis_stream_free(stream: *mut RutisStream) {
+    if !stream.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _enter = runtime().enter();
+            drop(unsafe { Box::from_raw(stream) });
+        }));
+    }
+}
+
+/// Run a push-mode stream to completion, invoking `cb(frame_json, userdata)`
+/// synchronously for every `event` frame and the terminal `end` frame.
+///
+/// # Safety
+/// `op` and `params_json` (if non-null) must be valid NUL-terminated UTF-8
+/// strings; `cb` must remain valid until `rutis_stream` returns.
+#[no_mangle]
+pub unsafe extern "C" fn rutis_stream(
+    handle: u64,
+    op: *const c_char,
+    params_json: *const c_char,
+    cb: RutisStreamCallback,
+    userdata: *mut c_void,
+    out_err: *mut *mut RutisError,
+) -> i32 {
+    unsafe { clear_err(out_err) };
+    let ud_addr = userdata as usize;
+    let res = catch_ffi(move || {
+        let op_str = unsafe { read_c_str_req(op, "op") }?;
+        let params_str = unsafe { read_c_str_opt(params_json, "{}") }?;
+        let (clean_params, abort) = extract_inline_abort(params_str)?;
+        block_on_ffi(async move {
+            let mut stream = dispatcher().stream(
+                Owner::DEFAULT,
+                HandleId(handle),
+                op_str,
+                &clean_params,
+                abort,
+            );
+            while let Some(frame) = stream.next().await {
+                if let Ok(json) = serde_json::to_string(&frame) {
+                    let c_frame = sanitize_cstring(&json);
+                    cb(c_frame.as_ptr(), ud_addr as *mut c_void);
+                }
+            }
+        });
+        Ok(0)
+    });
+    finish_status(res, out_err)
+}
+
+/// Cancel an `Abort` handle immediately.
+#[no_mangle]
+pub extern "C" fn rutis_abort(abort_handle: u64) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Ok(tok) = dispatcher()
+            .registry()
+            .get_abort(Owner::DEFAULT, HandleId(abort_handle))
+        {
+            tok.cancel();
+        }
     }));
+}
+
+/// Idempotently release any owned handle (`Host`, `Channel`, or `Abort`).
+#[no_mangle]
+pub extern "C" fn rutis_drop(handle: u64) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let _enter = runtime().enter();
+        let entry = dispatcher()
+            .registry()
+            .drop_handle(Owner::DEFAULT, HandleId(handle));
+        drop(entry);
+    }));
+}
+
+extern "C" fn handle_finalizer_trampoline(raw_handle: *mut c_void) {
+    rutis_drop(raw_handle as usize as u64);
+}
+
+/// Return a C function pointer `void (*)(void *)` for GC native finalizers.
+#[no_mangle]
+pub extern "C" fn rutis_handle_finalizer() -> extern "C" fn(*mut c_void) {
+    handle_finalizer_trampoline
+}
+
+/// Allocate a zero-initialized [`RutisBytes`] buffer of `len` bytes.
+#[no_mangle]
+pub extern "C" fn rutis_bytes_alloc(len: usize) -> RutisBytes {
+    if len == 0 {
+        RutisBytes::EMPTY
+    } else {
+        RutisBytes::from_vec(vec![0u8; len])
+    }
+}
+
+/// Free a [`RutisBytes`] buffer returned by `rutis-ffi` or [`rutis_bytes_alloc`].
+///
+/// # Safety
+/// `buf` must be `RutisBytes::EMPTY` or an un-freed buffer allocated by `rutis-ffi`.
+#[no_mangle]
+pub unsafe extern "C" fn rutis_bytes_free(buf: RutisBytes) {
+    let _ = unsafe { buf.into_vec() };
+}
+
+/// Pointer-based variant of [`rutis_bytes_alloc`] for FFI layers that avoid
+/// passing or returning 24-byte structs by value (`bun:ffi`, `purego`, JNA).
+///
+/// # Safety
+/// `out` may be null (no-op) or a valid writable [`RutisBytes`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn rutis_bytes_alloc_into(len: usize, out: *mut RutisBytes) {
+    if let Some(dst) = unsafe { out.as_mut() } {
+        *dst = rutis_bytes_alloc(len);
+    }
+}
+
+/// Pointer-based variant of [`rutis_bytes_free`]; zeroes `*buf` to
+/// [`RutisBytes::EMPTY`] after freeing so repeated calls are idempotent.
+///
+/// # Safety
+/// `buf` may be null or point to a valid [`RutisBytes`] buffer.
+#[no_mangle]
+pub unsafe extern "C" fn rutis_bytes_free_ptr(buf: *mut RutisBytes) {
+    if let Some(slot) = unsafe { buf.as_mut() } {
+        let owned = std::mem::replace(slot, RutisBytes::EMPTY);
+        let _ = unsafe { owned.into_vec() };
+    }
+}
+
+/// Free a NUL-terminated string returned by `rutis-ffi`.
+///
+/// # Safety
+/// `ptr` must be null or returned by a `rutis-ffi` string-allocating function.
+#[no_mangle]
+pub unsafe extern "C" fn rutis_free_string(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        let _ = unsafe { CString::from_raw(ptr) };
+    }
+}
+
+/// Read the numeric error code (`1001..=5999`) from `err` (`0` if `err` is null).
+///
+/// # Safety
+/// `err` must be null or a live [`RutisError`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn rutis_error_code(err: *const RutisError) -> u32 {
+    unsafe { err.as_ref() }.map_or(0, |e| e.code)
+}
+
+/// Borrow the NUL-terminated human-readable message of `err`.
+///
+/// # Safety
+/// `err` must be null or a live [`RutisError`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn rutis_error_message(err: *const RutisError) -> *const c_char {
+    static EMPTY: &[u8] = b"\0";
+    unsafe { err.as_ref() }.map_or(EMPTY.as_ptr().cast(), |e| e.message.as_ptr())
+}
+
+/// Borrow the NUL-terminated JSON [`rutis_ops::envelope::ErrorEnvelope`] of `err`.
+///
+/// # Safety
+/// `err` must be null or a live [`RutisError`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn rutis_error_json(err: *const RutisError) -> *const c_char {
+    static EMPTY: &[u8] = b"\0";
+    unsafe { err.as_ref() }.map_or(EMPTY.as_ptr().cast(), |e| e.json.as_ptr())
+}
+
+/// Free a [`RutisError`] returned through `out_err`.
+///
+/// # Safety
+/// `err` must be null or an un-freed [`RutisError`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn rutis_error_free(err: *mut RutisError) {
+    if !err.is_null() {
+        drop(unsafe { Box::from_raw(err) });
+    }
 }

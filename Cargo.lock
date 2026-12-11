@@ -3371,9 +3371,9 @@ dependencies = [
 name = "rutis-ffi"
 version = "0.6.0"
 dependencies = [
- "libc",
- "rutis",
+ "futures-util",
  "rutis-bridge",
+ "rutis-ops",
  "serde",
  "serde_json",
  "tokio",
@@ -3444,6 +3444,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rutis-ops"
+version = "0.6.0"
+dependencies = [
+ "futures-core",
+ "futures-util",
+ "libc",
+ "rutis",
+ "rutis-bridge",
+ "rutis-host",
+ "rutis-loader",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "rutis-sdk"
 version = "0.25.2"
 dependencies = [
@@ -3478,6 +3498,8 @@ name = "rutis-xtask"
 version = "0.1.0"
 dependencies = [
  "rutis-dylib-meta",
+ "rutis-ops",
+ "serde_json",
  "sha2",
  "toml",
 ]

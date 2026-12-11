@@ -1,611 +1,518 @@
-use std::ffi::{c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
-use std::slice;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rutis_ffi::{
-    rutis_bail_raw, rutis_bail_raw_into, rutis_buf_alloc, rutis_buf_free, rutis_emit_raw,
-    rutis_last_error, rutis_off, rutis_on_sync, rutis_parallel_raw, rutis_runtime_free,
-    rutis_runtime_new, rutis_serial_raw, rutis_service_call_raw, rutis_service_register_raw,
-    rutis_service_unregister, RutisBuf, RutisRuntime, RUTIS_ERR_BUFFER_TOO_SMALL, RUTIS_ERR_CLOSED,
-    RUTIS_ERR_INVALID, RUTIS_ERR_NULL, RUTIS_ERR_UTF8, RUTIS_NO_RESULT, RUTIS_OK,
+    rutis_abi_version, rutis_abort, rutis_bytes_alloc, rutis_bytes_alloc_into, rutis_bytes_free,
+    rutis_bytes_free_ptr, rutis_call, rutis_channel_recv, rutis_channel_recv_batch,
+    rutis_channel_recv_into, rutis_channel_send, rutis_channel_send_batch,
+    rutis_channel_try_recv_batch, rutis_drop, rutis_error_code, rutis_error_free, rutis_error_json,
+    rutis_error_message, rutis_fast_bail_into, rutis_fast_emit, rutis_fast_off, rutis_fast_on_sync,
+    rutis_fast_service_call_into, rutis_fast_service_register, rutis_fast_service_unregister,
+    rutis_free_string, rutis_handle_finalizer, rutis_manifest_json, rutis_stream,
+    rutis_stream_free, rutis_stream_next, rutis_stream_open, RutisBytes, RutisError,
+    RUTIS_FAST_NO_RESULT, RUTIS_FAST_OK,
 };
+use rutis_ops::channel::{pack_batch, unpack_batch};
+use rutis_ops::envelope::codes;
 
-extern "C" fn noop_listener(
-    _payload: *const u8,
-    _len: usize,
-    user_data: *mut c_void,
-    _out: *mut RutisBuf,
-) -> i32 {
-    if !user_data.is_null() {
-        let count = unsafe { &*(user_data as *const AtomicUsize) };
-        count.fetch_add(1, Ordering::Relaxed);
-    }
-    RUTIS_NO_RESULT
+unsafe fn take_c_string(ptr: *mut c_char) -> String {
+    assert!(!ptr.is_null(), "expected non-null C string");
+    let text = unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .expect("valid UTF-8 C string")
+        .to_owned();
+    unsafe { rutis_free_string(ptr) };
+    text
 }
 
-extern "C" fn echo_listener(
-    payload: *const u8,
-    len: usize,
-    user_data: *mut c_void,
-    out: *mut RutisBuf,
-) -> i32 {
-    if !user_data.is_null() {
-        let count = unsafe { &*(user_data as *const AtomicUsize) };
-        count.fetch_add(1, Ordering::Relaxed);
+unsafe fn call_json(handle: u64, op: &str, params: &str) -> serde_json::Value {
+    let c_op = CString::new(op).unwrap();
+    let c_params = CString::new(params).unwrap();
+    let mut err: *mut RutisError = ptr::null_mut();
+    let raw = unsafe { rutis_call(handle, c_op.as_ptr(), c_params.as_ptr(), &mut err) };
+    if !err.is_null() {
+        let msg = unsafe { CStr::from_ptr(rutis_error_message(err)) }.to_string_lossy();
+        let code = unsafe { rutis_error_code(err) };
+        panic!("rutis_call({op}) failed with code {code}: {msg}");
     }
-    let buf = rutis_buf_alloc(len);
-    if len > 0 {
-        unsafe { ptr::copy_nonoverlapping(payload, buf.ptr, len) };
-    }
-    unsafe { *out = buf };
-    RUTIS_OK
-}
-
-extern "C" fn add_service(
-    method: *const u8,
-    method_len: usize,
-    args: *const u8,
-    args_len: usize,
-    _user_data: *mut c_void,
-    out: *mut RutisBuf,
-) -> i32 {
-    let m = unsafe { std::str::from_utf8_unchecked(slice::from_raw_parts(method, method_len)) };
-    if m != "echo" {
-        return RUTIS_ERR_INVALID;
-    }
-    let buf = rutis_buf_alloc(args_len);
-    if args_len > 0 {
-        unsafe { ptr::copy_nonoverlapping(args, buf.ptr, args_len) };
-    }
-    unsafe { *out = buf };
-    RUTIS_OK
+    let text = unsafe { take_c_string(raw) };
+    serde_json::from_str(&text).expect("valid JSON response")
 }
 
 #[test]
-fn rejects_null_and_invalid_utf8_safely() {
-    unsafe {
-        assert_eq!(
-            rutis_emit_raw(ptr::null_mut(), b"ev".as_ptr(), 2, ptr::null(), 0),
-            RUTIS_ERR_NULL
-        );
-        assert!(!rutis_last_error().is_null());
+fn abi_version_manifest_and_system_ping_roundtrip() {
+    assert_eq!(rutis_abi_version(), 1);
 
-        let rt = rutis_runtime_new();
-        assert!(!rt.is_null());
-        let bad = [0xFFu8, 0xFEu8];
-        assert_eq!(
-            rutis_emit_raw(rt, bad.as_ptr(), bad.len(), ptr::null(), 0),
-            RUTIS_ERR_UTF8
-        );
-        let msg = CStr::from_ptr(rutis_last_error()).to_str().unwrap();
-        assert!(msg.contains("UTF-8"));
-        assert_eq!(rutis_off(rt, 999), RUTIS_ERR_INVALID);
-        rutis_runtime_free(rt);
+    let manifest_str = unsafe { take_c_string(rutis_manifest_json()) };
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_str).expect("manifest JSON");
+    assert_eq!(manifest["abi_version"], 1);
+    let digest = manifest["digest"].as_str().expect("digest string");
+    assert_eq!(digest.len(), 64);
+
+    let pong = unsafe { call_json(0, "system.ping", "{}") };
+    assert_eq!(pong["abiVersion"], 1);
+    assert_eq!(pong["manifestDigest"], digest);
+
+    // Pointer-based RutisBytes helpers work without 24-byte struct-by-value ABI and are idempotent.
+    unsafe {
+        rutis_bytes_alloc_into(16, ptr::null_mut());
+        rutis_bytes_free_ptr(ptr::null_mut());
+        let mut slot = RutisBytes::EMPTY;
+        rutis_bytes_alloc_into(16, &mut slot);
+        assert!(!slot.ptr.is_null());
+        assert_eq!(slot.len, 16);
+        assert!(slot.cap >= 16);
+        rutis_bytes_free_ptr(&mut slot);
+        assert!(slot.ptr.is_null());
+        assert_eq!(slot.len, 0);
+        rutis_bytes_free_ptr(&mut slot);
     }
 }
 
 #[test]
-fn event_bus_fanout_bail_serial_parallel_emit_and_off() {
+fn error_reporting_is_per_call_and_thread_safe_across_concurrent_callers() {
+    let mut threads = Vec::new();
+    for idx in 0..8usize {
+        threads.push(std::thread::spawn(move || unsafe {
+            for round in 0..25usize {
+                let mut err: *mut RutisError = ptr::null_mut();
+                match (idx + round) % 4 {
+                    0 => {
+                        let params = CString::new("{}").unwrap();
+                        let out = rutis_call(0, ptr::null(), params.as_ptr(), &mut err);
+                        assert!(out.is_null());
+                        assert!(!err.is_null());
+                        assert_eq!(rutis_error_code(err), codes::INVALID_PARAMS);
+                    }
+                    1 => {
+                        let op = CString::new("unknown.op").unwrap();
+                        let params = CString::new("{}").unwrap();
+                        let out = rutis_call(0, op.as_ptr(), params.as_ptr(), &mut err);
+                        assert!(out.is_null());
+                        assert!(!err.is_null());
+                        assert_eq!(rutis_error_code(err), codes::INVALID_OP);
+                    }
+                    2 => {
+                        let op = CString::new("system.ping").unwrap();
+                        let params = CString::new("{\"bad\":1}").unwrap();
+                        let out = rutis_call(0, op.as_ptr(), params.as_ptr(), &mut err);
+                        assert!(out.is_null());
+                        assert!(!err.is_null());
+                        assert_eq!(rutis_error_code(err), codes::INVALID_PARAMS);
+                    }
+                    _ => {
+                        let op = CString::new("host.status").unwrap();
+                        let params = CString::new("{}").unwrap();
+                        let out = rutis_call(999_999, op.as_ptr(), params.as_ptr(), &mut err);
+                        assert!(out.is_null());
+                        assert!(!err.is_null());
+                        assert_eq!(rutis_error_code(err), codes::INVALID_HANDLE);
+                    }
+                }
+                let env_json = CStr::from_ptr(rutis_error_json(err))
+                    .to_str()
+                    .expect("error json utf8");
+                let env: serde_json::Value = serde_json::from_str(env_json).unwrap();
+                assert_eq!(env["code"].as_u64().unwrap() as u32, rutis_error_code(err));
+                rutis_error_free(err);
+            }
+        }));
+    }
+    for handle in threads {
+        handle.join().expect("concurrent error thread");
+    }
+}
+
+#[test]
+fn channel_c_abi_batch_recv_into_and_shm_roundtrip() {
+    #[cfg(unix)]
+    let pair = unsafe { call_json(0, "channel.shmPair", r#"{"ringCapacity":65536}"#) };
+    #[cfg(not(unix))]
+    let pair = unsafe { call_json(0, "channel.memoryPair", "{}") };
+
+    let left: u64 = pair["left"].as_str().unwrap().parse().unwrap();
+    let right: u64 = pair["right"].as_str().unwrap().parse().unwrap();
+
     unsafe {
-        let rt = rutis_runtime_new();
-        let hits = Box::new(AtomicUsize::new(0));
-        let hits_ptr = (&*hits as *const AtomicUsize) as *mut c_void;
-        let name = b"bench/ev";
+        // Non-blocking batch drain on empty channel returns status 0 and len 0.
+        let mut out_packed = RutisBytes::EMPTY;
+        let mut err: *mut RutisError = ptr::null_mut();
+        let rc = rutis_channel_try_recv_batch(right, 64, 65536, &mut out_packed, &mut err);
+        assert_eq!(rc, 0);
+        assert!(err.is_null());
+        assert_eq!(out_packed.len, 0);
 
-        let mut ids = Vec::new();
-        for _ in 0..99 {
-            let id = rutis_on_sync(rt, name.as_ptr(), name.len(), Some(noop_listener), hits_ptr);
-            assert!(id > 0);
-            ids.push(id);
-        }
-        let last_id = rutis_on_sync(rt, name.as_ptr(), name.len(), Some(echo_listener), hits_ptr);
-        assert!(last_id > 0);
-        ids.push(last_id);
-
-        let payload = b"hello-ffi";
-        let mut out = RutisBuf::EMPTY;
+        // Single send + recv_into with BUFFER_TOO_SMALL check and zero-loss retry.
+        let frame = b"hello-binary-channel";
         assert_eq!(
-            rutis_bail_raw(
-                rt,
-                name.as_ptr(),
-                name.len(),
-                payload.as_ptr(),
-                payload.len(),
-                &mut out
-            ),
-            RUTIS_OK
+            rutis_channel_send(left, frame.as_ptr(), frame.len(), &mut err),
+            0
         );
-        assert_eq!(slice::from_raw_parts(out.ptr, out.len), payload);
-        assert_eq!(hits.load(Ordering::Relaxed), 100);
-        rutis_buf_free(out);
-
-        // Caller-buffer path: too small then exact fit.
         let mut small = [0u8; 4];
-        let mut written = 0usize;
-        assert_eq!(
-            rutis_bail_raw_into(
-                rt,
-                name.as_ptr(),
-                name.len(),
-                payload.as_ptr(),
-                payload.len(),
-                small.as_mut_ptr(),
-                small.len(),
-                &mut written
-            ),
-            RUTIS_ERR_BUFFER_TOO_SMALL
+        let mut needed = 0usize;
+        let rc = rutis_channel_recv_into(
+            right,
+            200,
+            small.as_mut_ptr(),
+            small.len(),
+            &mut needed,
+            &mut err,
         );
-        assert_eq!(written, payload.len());
-        let mut exact = [0u8; 16];
-        assert_eq!(
-            rutis_bail_raw_into(
-                rt,
-                name.as_ptr(),
-                name.len(),
-                payload.as_ptr(),
-                payload.len(),
-                exact.as_mut_ptr(),
-                exact.len(),
-                &mut written
-            ),
-            RUTIS_OK
+        assert_eq!(rc, -1);
+        assert_eq!(needed, frame.len());
+        assert_eq!(rutis_error_code(err), codes::BUFFER_TOO_SMALL);
+        rutis_error_free(err);
+        err = ptr::null_mut();
+
+        let mut exact = vec![0u8; needed];
+        let mut got = 0usize;
+        let rc = rutis_channel_recv_into(
+            right,
+            200,
+            exact.as_mut_ptr(),
+            exact.len(),
+            &mut got,
+            &mut err,
         );
-        assert_eq!(&exact[..written], payload);
+        assert_eq!(rc, 0);
+        assert!(err.is_null());
+        assert_eq!(got, frame.len());
+        assert_eq!(&exact[..got], frame);
 
-        let mut serial_out = RutisBuf::EMPTY;
-        assert_eq!(
-            rutis_serial_raw(
-                rt,
-                name.as_ptr(),
-                name.len(),
-                payload.as_ptr(),
-                payload.len(),
-                &mut serial_out
-            ),
-            RUTIS_OK
+        // Batch send + batch recv in [u32_le len][bytes]... wire layout.
+        let batch_in = [b"f1".as_slice(), b"frame-two".as_slice(), b"f3".as_slice()];
+        let packed = pack_batch(&batch_in);
+        let mut sent_count = 0usize;
+        let rc = rutis_channel_send_batch(
+            left,
+            packed.as_ptr(),
+            packed.len(),
+            &mut sent_count,
+            &mut err,
         );
-        assert_eq!(
-            slice::from_raw_parts(serial_out.ptr, serial_out.len),
-            payload
-        );
-        rutis_buf_free(serial_out);
+        assert_eq!(rc, 0);
+        assert_eq!(sent_count, 3);
 
-        assert_eq!(
-            rutis_parallel_raw(
-                rt,
-                name.as_ptr(),
-                name.len(),
-                payload.as_ptr(),
-                payload.len()
-            ),
-            RUTIS_OK
-        );
-        assert_eq!(
-            rutis_emit_raw(
-                rt,
-                name.as_ptr(),
-                name.len(),
-                payload.as_ptr(),
-                payload.len()
-            ),
-            RUTIS_OK
-        );
+        let mut recv_packed = RutisBytes::EMPTY;
+        let rc = rutis_channel_recv_batch(right, 500, 64, 65536, &mut recv_packed, &mut err);
+        assert_eq!(rc, 0);
+        assert!(err.is_null());
+        let slice = std::slice::from_raw_parts(recv_packed.ptr, recv_packed.len);
+        let unpacked = unpack_batch(slice).unwrap();
+        assert_eq!(unpacked, batch_in);
+        rutis_bytes_free(recv_packed);
 
-        // Dispose returning listener -> bail returns RUTIS_NO_RESULT.
-        assert_eq!(rutis_off(rt, last_id), RUTIS_OK);
-        let mut none_out = RutisBuf::EMPTY;
-        assert_eq!(
-            rutis_bail_raw(
-                rt,
-                name.as_ptr(),
-                name.len(),
-                payload.as_ptr(),
-                payload.len(),
-                &mut none_out
-            ),
-            RUTIS_NO_RESULT
-        );
-        assert!(none_out.ptr.is_null());
+        // Clean close returns EOF status 1.
+        let _ = call_json(left, "channel.close", r#"{"kind":"done"}"#);
+        let mut eof_frame = RutisBytes::EMPTY;
+        let rc = rutis_channel_recv(right, 200, &mut eof_frame, &mut err);
+        assert_eq!(rc, 1);
+        assert!(err.is_null());
 
-        rutis_runtime_free(rt);
-    }
-}
-
-#[test]
-fn raw_service_register_call_unregister() {
-    unsafe {
-        let rt = rutis_runtime_new();
-        let svc = b"math";
-        let method = b"echo";
-        let args = b"\x01\x02\x03\x04";
-        let mut out = RutisBuf::EMPTY;
-
-        assert_eq!(
-            rutis_service_call_raw(
-                rt,
-                svc.as_ptr(),
-                svc.len(),
-                method.as_ptr(),
-                method.len(),
-                args.as_ptr(),
-                args.len(),
-                &mut out
-            ),
-            RUTIS_ERR_INVALID
-        );
-        assert_eq!(
-            rutis_service_register_raw(
-                rt,
-                svc.as_ptr(),
-                svc.len(),
-                Some(add_service),
-                ptr::null_mut()
-            ),
-            RUTIS_OK
-        );
-        assert_eq!(
-            rutis_service_call_raw(
-                rt,
-                svc.as_ptr(),
-                svc.len(),
-                method.as_ptr(),
-                method.len(),
-                args.as_ptr(),
-                args.len(),
-                &mut out
-            ),
-            RUTIS_OK
-        );
-        assert_eq!(slice::from_raw_parts(out.ptr, out.len), args);
-        rutis_buf_free(out);
-        assert_eq!(
-            rutis_service_unregister(rt, svc.as_ptr(), svc.len()),
-            RUTIS_OK
-        );
-        rutis_runtime_free(rt);
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn shm_c_abi_roundtrip_and_large_payload() {
-    use rutis_ffi::{
-        rutis_shm_close, rutis_shm_free, rutis_shm_pair, rutis_shm_recv, rutis_shm_send,
-        RutisShmChannel,
-    };
-    unsafe {
-        let mut a: *mut RutisShmChannel = ptr::null_mut();
-        let mut b: *mut RutisShmChannel = ptr::null_mut();
-        assert_eq!(rutis_shm_pair(&mut a, &mut b), RUTIS_OK);
-
-        let payload = vec![0x5Au8; 1 << 20];
-        let a_addr = a as usize;
-        let payload_copy = payload.clone();
-        let sender = std::thread::spawn(move || {
-            let a_ptr = a_addr as *mut RutisShmChannel;
-            assert_eq!(
-                rutis_shm_send(a_ptr, payload_copy.as_ptr(), payload_copy.len()),
-                RUTIS_OK
-            );
-            rutis_shm_close(a_ptr);
-        });
-
-        let mut msg = RutisBuf::EMPTY;
-        assert_eq!(rutis_shm_recv(b, &mut msg), RUTIS_OK);
-        assert_eq!(slice::from_raw_parts(msg.ptr, msg.len), payload.as_slice());
-        rutis_buf_free(msg);
-
-        let mut eof = RutisBuf::EMPTY;
-        assert_eq!(rutis_shm_recv(b, &mut eof), RUTIS_NO_RESULT);
-        sender.join().unwrap();
-
-        rutis_shm_free(a);
-        rutis_shm_free(b);
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn shm_create_and_attach_cross_process_fds_roundtrip() {
-    use rutis_ffi::{
-        rutis_shm_attach, rutis_shm_close, rutis_shm_create, rutis_shm_free, rutis_shm_recv,
-        rutis_shm_send, RutisShmChannel,
-    };
-    use std::os::fd::FromRawFd;
-    unsafe {
-        let mut host: *mut RutisShmChannel = ptr::null_mut();
-        let mut shm_fd: i32 = -1;
-        let mut send_wake: i32 = -1;
-        let mut recv_wake: i32 = -1;
-
-        // Invalid non-power-of-two capacity is rejected cleanly.
-        assert_eq!(
-            rutis_shm_create(1234, &mut host, &mut shm_fd, &mut send_wake, &mut recv_wake),
-            RUTIS_ERR_INVALID
-        );
-
-        assert_eq!(
-            rutis_shm_create(
-                65536,
-                &mut host,
-                &mut shm_fd,
-                &mut send_wake,
-                &mut recv_wake
-            ),
-            RUTIS_OK
-        );
-        assert!(!host.is_null());
-        assert!(shm_fd >= 0 && send_wake >= 0 && recv_wake >= 0);
-
-        let peer = rutis_shm_attach(shm_fd, send_wake, recv_wake);
-        assert!(!peer.is_null());
-        // `shm_fd` is borrowed only during mmap; closing it must leave channel intact.
-        drop(std::os::fd::OwnedFd::from_raw_fd(shm_fd));
-
-        let req = b"host-to-peer";
-        let rep = b"peer-to-host";
-        assert_eq!(rutis_shm_send(host, req.as_ptr(), req.len()), RUTIS_OK);
-        let mut msg = RutisBuf::EMPTY;
-        assert_eq!(rutis_shm_recv(peer, &mut msg), RUTIS_OK);
-        assert_eq!(slice::from_raw_parts(msg.ptr, msg.len), req);
-        rutis_buf_free(msg);
-
-        assert_eq!(rutis_shm_send(peer, rep.as_ptr(), rep.len()), RUTIS_OK);
-        let mut msg2 = RutisBuf::EMPTY;
-        assert_eq!(rutis_shm_recv(host, &mut msg2), RUTIS_OK);
-        assert_eq!(slice::from_raw_parts(msg2.ptr, msg2.len), rep);
-        rutis_buf_free(msg2);
-
-        rutis_shm_close(host);
-        let mut eof = RutisBuf::EMPTY;
-        assert_eq!(rutis_shm_recv(peer, &mut eof), RUTIS_NO_RESULT);
-
-        rutis_shm_free(peer);
-        rutis_shm_free(host);
+        rutis_drop(left);
+        rutis_drop(right);
     }
 }
 
 struct ReentrantState {
-    rt: *mut RutisRuntime,
-    self_id: AtomicUsize,
-    inner_serial_ok: AtomicUsize,
-    inner_parallel_ok: AtomicUsize,
-    inner_emit_hits: AtomicUsize,
-    inner_off_ok: AtomicUsize,
-    outer_hits: AtomicUsize,
+    host: u64,
+    listener_id: u64,
+    emitted_hits: AtomicUsize,
 }
 
-extern "C" fn reentrant_outer_listener(
-    payload: *const u8,
-    len: usize,
-    user_data: *mut c_void,
-    out: *mut RutisBuf,
-) -> i32 {
-    unsafe {
-        let st = &*(user_data as *const ReentrantState);
-        st.outer_hits.fetch_add(1, Ordering::SeqCst);
-
-        // 1. Reentrant `rutis_serial_raw`
-        let inner_name = b"reent/inner";
-        let mut inner_out = RutisBuf::EMPTY;
-        let rc = rutis_serial_raw(
-            st.rt,
-            inner_name.as_ptr(),
-            inner_name.len(),
-            payload,
-            len,
-            &mut inner_out,
-        );
-        if rc == RUTIS_OK && !inner_out.ptr.is_null() {
-            st.inner_serial_ok.fetch_add(1, Ordering::SeqCst);
-            *out = inner_out;
-        }
-
-        // 2. Reentrant `rutis_parallel_raw`
-        let par_name = b"reent/par";
-        if rutis_parallel_raw(st.rt, par_name.as_ptr(), par_name.len(), payload, len) == RUTIS_OK {
-            st.inner_parallel_ok.fetch_add(1, Ordering::SeqCst);
-        }
-
-        // 3. Reentrant `rutis_emit_raw`
-        let emit_name = b"reent/emitted";
-        assert_eq!(
-            rutis_emit_raw(st.rt, emit_name.as_ptr(), emit_name.len(), payload, len),
-            RUTIS_OK
-        );
-
-        // 4. Reentrant `rutis_off` removing self
-        let id = st.self_id.load(Ordering::SeqCst) as u64;
-        if id != 0 && rutis_off(st.rt, id) == RUTIS_OK {
-            st.self_id.store(0, Ordering::SeqCst);
-            st.inner_off_ok.fetch_add(1, Ordering::SeqCst);
-        }
-
-        if (*out).ptr.is_null() {
-            RUTIS_NO_RESULT
-        } else {
-            RUTIS_OK
-        }
-    }
-}
-
-extern "C" fn free_self_listener(
+extern "C" fn on_emit_counter(
     _payload: *const u8,
-    _len: usize,
-    user_data: *mut c_void,
-    _out: *mut RutisBuf,
+    _payload_len: usize,
+    userdata: *mut c_void,
+    _out_result: *mut RutisBytes,
 ) -> i32 {
+    let state = unsafe { &*(userdata as *const ReentrantState) };
+    state.emitted_hits.fetch_add(1, Ordering::SeqCst);
+    RUTIS_FAST_NO_RESULT
+}
+
+extern "C" fn on_bail_reentrant(
+    payload: *const u8,
+    payload_len: usize,
+    userdata: *mut c_void,
+    out_result: *mut RutisBytes,
+) -> i32 {
+    let state = unsafe { &*(userdata as *const ReentrantState) };
+    let input = unsafe { std::slice::from_raw_parts(payload, payload_len) };
     unsafe {
-        let rt = user_data as *mut RutisRuntime;
-        // Calling rutis_runtime_free from inside an active callback defers
-        // deallocation safely without Tokio nested block_on panic or UAF.
-        rutis_runtime_free(rt);
-        // Subsequent dispatch on the closing runtime returns RUTIS_ERR_CLOSED.
-        let ev = b"closing/ev";
+        let ev = CString::new("audit/log").unwrap();
+        let mut err: *mut RutisError = ptr::null_mut();
         assert_eq!(
-            rutis_serial_raw(rt, ev.as_ptr(), ev.len(), ptr::null(), 0, ptr::null_mut()),
-            RUTIS_ERR_CLOSED
+            rutis_fast_emit(
+                state.host,
+                ev.as_ptr(),
+                input.as_ptr(),
+                input.len(),
+                &mut err
+            ),
+            0
         );
-        RUTIS_NO_RESULT
+        // Self-unregister reentrantly while inside callback.
+        assert_eq!(rutis_fast_off(state.host, state.listener_id, &mut err), 0);
+
+        let buf = rutis_bytes_alloc(input.len() + 3);
+        let dst = std::slice::from_raw_parts_mut(buf.ptr, buf.len);
+        dst[..3].copy_from_slice(b"ok:");
+        dst[3..].copy_from_slice(input);
+        *out_result = buf;
     }
+    RUTIS_FAST_OK
+}
+
+extern "C" fn fast_kv_service(
+    method: *const c_char,
+    method_len: usize,
+    payload: *const u8,
+    payload_len: usize,
+    _userdata: *mut c_void,
+    out_result: *mut RutisBytes,
+) -> i32 {
+    let method_bytes = unsafe { std::slice::from_raw_parts(method as *const u8, method_len) };
+    let input = unsafe { std::slice::from_raw_parts(payload, payload_len) };
+    if method_bytes != b"echo" {
+        return -1;
+    }
+    let buf = rutis_bytes_alloc(input.len() + 3);
+    unsafe {
+        let dst = std::slice::from_raw_parts_mut(buf.ptr, buf.len);
+        dst[..3].copy_from_slice(b"kv:");
+        dst[3..].copy_from_slice(input);
+        *out_result = buf;
+    }
+    RUTIS_FAST_OK
 }
 
 #[test]
-fn reentrant_callbacks_from_serial_parallel_emit_and_runtime_free() {
+fn fast_host_event_bus_and_service_bridge_unify_with_host_control_plane() {
     unsafe {
-        let rt = rutis_runtime_new();
-        let state = Box::new(ReentrantState {
-            rt,
-            self_id: AtomicUsize::new(0),
-            inner_serial_ok: AtomicUsize::new(0),
-            inner_parallel_ok: AtomicUsize::new(0),
-            inner_emit_hits: AtomicUsize::new(0),
-            inner_off_ok: AtomicUsize::new(0),
-            outer_hits: AtomicUsize::new(0),
+        let started = call_json(0, "host.start", r#"{"config":{"id":"c-host"}}"#);
+        let host: u64 = started["host"].as_str().unwrap().parse().unwrap();
+
+        let mut state = Box::new(ReentrantState {
+            host,
+            listener_id: 0,
+            emitted_hits: AtomicUsize::new(0),
         });
-        let st_ptr = (&*state as *const ReentrantState) as *mut c_void;
-        let emit_hits_ptr = (&state.inner_emit_hits as *const AtomicUsize) as *mut c_void;
+        let state_ptr = (&mut *state as *mut ReentrantState).cast::<c_void>();
 
+        let mut err: *mut RutisError = ptr::null_mut();
+        let audit_ev = CString::new("audit/log").unwrap();
+        let audit_id = rutis_fast_on_sync(
+            host,
+            audit_ev.as_ptr(),
+            Some(on_emit_counter),
+            state_ptr,
+            &mut err,
+        );
+        assert!(audit_id >= 1);
+
+        let bail_ev = CString::new("auth/check").unwrap();
+        let bail_id = rutis_fast_on_sync(
+            host,
+            bail_ev.as_ptr(),
+            Some(on_bail_reentrant),
+            state_ptr,
+            &mut err,
+        );
+        assert!(bail_id > audit_id);
+        state.listener_id = bail_id;
+
+        let mut out_buf = [0u8; 64];
+        let mut out_len = 0usize;
+        let rc = rutis_fast_bail_into(
+            host,
+            bail_ev.as_ptr(),
+            b"token".as_ptr(),
+            5,
+            out_buf.as_mut_ptr(),
+            out_buf.len(),
+            &mut out_len,
+            &mut err,
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(&out_buf[..out_len], b"ok:token");
+
+        // Wait briefly for the background emit task on the shared runtime to complete.
+        for _ in 0..50 {
+            if state.emitted_hits.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(state.emitted_hits.load(Ordering::SeqCst), 1);
+
+        // Because on_bail_reentrant unregistered itself, a second bail returns 1 (no result).
+        let rc = rutis_fast_bail_into(
+            host,
+            bail_ev.as_ptr(),
+            b"token".as_ptr(),
+            5,
+            out_buf.as_mut_ptr(),
+            out_buf.len(),
+            &mut out_len,
+            &mut err,
+        );
+        assert_eq!(rc, 1);
+
+        // Register fast native service `"kv"` and verify BOTH fast binary call AND JSON `host.call`!
+        let svc_name = CString::new("kv").unwrap();
+        let method_name = CString::new("echo").unwrap();
+        assert_eq!(
+            rutis_fast_service_register(
+                host,
+                svc_name.as_ptr(),
+                Some(fast_kv_service),
+                ptr::null_mut(),
+                &mut err
+            ),
+            0
+        );
+
+        let status = call_json(host, "host.status", "{}");
         assert!(
-            rutis_on_sync(
-                rt,
-                b"reent/inner".as_ptr(),
-                b"reent/inner".len(),
-                Some(echo_listener),
-                ptr::null_mut()
-            ) > 0
-        );
-        assert!(
-            rutis_on_sync(
-                rt,
-                b"reent/par".as_ptr(),
-                b"reent/par".len(),
-                Some(noop_listener),
-                ptr::null_mut()
-            ) > 0
-        );
-        assert!(
-            rutis_on_sync(
-                rt,
-                b"reent/emitted".as_ptr(),
-                b"reent/emitted".len(),
-                Some(noop_listener),
-                emit_hits_ptr
-            ) > 0
+            status["services"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "kv"),
+            "fast native service must be visible in host.status"
         );
 
-        let outer_id = rutis_on_sync(
-            rt,
-            b"reent/outer".as_ptr(),
-            b"reent/outer".len(),
-            Some(reentrant_outer_listener),
-            st_ptr,
+        // BUFFER_TOO_SMALL check on fast service call.
+        let mut tiny = [0u8; 2];
+        let mut needed = 0usize;
+        let rc = rutis_fast_service_call_into(
+            host,
+            svc_name.as_ptr(),
+            method_name.as_ptr(),
+            b"ping".as_ptr(),
+            4,
+            tiny.as_mut_ptr(),
+            tiny.len(),
+            &mut needed,
+            &mut err,
         );
-        assert!(outer_id > 0);
-        state.self_id.store(outer_id as usize, Ordering::SeqCst);
+        assert_eq!(rc, -1);
+        assert_eq!(needed, 7);
+        assert_eq!(rutis_error_code(err), codes::BUFFER_TOO_SMALL);
+        rutis_error_free(err);
+        err = ptr::null_mut();
 
-        // Trigger reentrant serial + parallel + emit + off from `rutis_serial_raw`.
-        let payload = b"nested-payload";
-        let mut out = RutisBuf::EMPTY;
+        let rc = rutis_fast_service_call_into(
+            host,
+            svc_name.as_ptr(),
+            method_name.as_ptr(),
+            b"ping".as_ptr(),
+            4,
+            out_buf.as_mut_ptr(),
+            out_buf.len(),
+            &mut out_len,
+            &mut err,
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(&out_buf[..out_len], b"kv:ping");
+
+        let rpc_res = call_json(
+            host,
+            "host.call",
+            r#"{"service":"kv","method":"echo","args":["json-arg"]}"#,
+        );
+        assert_eq!(rpc_res["result"], "kv:\"json-arg\"");
+
         assert_eq!(
-            rutis_serial_raw(
-                rt,
-                b"reent/outer".as_ptr(),
-                b"reent/outer".len(),
-                payload.as_ptr(),
-                payload.len(),
-                &mut out
-            ),
-            RUTIS_OK
+            rutis_fast_service_unregister(host, svc_name.as_ptr(), &mut err),
+            0
         );
-        assert_eq!(slice::from_raw_parts(out.ptr, out.len), payload);
-        rutis_buf_free(out);
-        assert_eq!(state.outer_hits.load(Ordering::SeqCst), 1);
-        assert_eq!(state.inner_serial_ok.load(Ordering::SeqCst), 1);
-        assert_eq!(state.inner_parallel_ok.load(Ordering::SeqCst), 1);
-        assert_eq!(state.inner_off_ok.load(Ordering::SeqCst), 1);
-        assert_eq!(state.inner_emit_hits.load(Ordering::SeqCst), 1);
+        let rc = rutis_fast_service_call_into(
+            host,
+            svc_name.as_ptr(),
+            method_name.as_ptr(),
+            b"ping".as_ptr(),
+            4,
+            out_buf.as_mut_ptr(),
+            out_buf.len(),
+            &mut out_len,
+            &mut err,
+        );
+        assert_eq!(rc, -1);
+        assert_eq!(rutis_error_code(err), codes::SERVICE_NOT_FOUND);
+        rutis_error_free(err);
 
-        // Outer listener unregistered itself via reentrant `rutis_off`, so second call gets NO_RESULT.
-        let mut out2 = RutisBuf::EMPTY;
-        assert_eq!(
-            rutis_serial_raw(
-                rt,
-                b"reent/outer".as_ptr(),
-                b"reent/outer".len(),
-                payload.as_ptr(),
-                payload.len(),
-                &mut out2
-            ),
-            RUTIS_NO_RESULT
-        );
-        assert_eq!(state.outer_hits.load(Ordering::SeqCst), 1);
+        let shutdown = call_json(host, "host.shutdown", r#"{"deadlineMs":2000}"#);
+        assert_eq!(shutdown["clean"], true);
 
-        // Re-register and trigger from `rutis_parallel_raw` and `rutis_emit_raw`.
-        let outer_id2 = rutis_on_sync(
-            rt,
-            b"reent/outer".as_ptr(),
-            b"reent/outer".len(),
-            Some(reentrant_outer_listener),
-            st_ptr,
-        );
-        state.self_id.store(outer_id2 as usize, Ordering::SeqCst);
-        assert_eq!(
-            rutis_parallel_raw(
-                rt,
-                b"reent/outer".as_ptr(),
-                b"reent/outer".len(),
-                payload.as_ptr(),
-                payload.len()
-            ),
-            RUTIS_OK
-        );
-        assert_eq!(state.outer_hits.load(Ordering::SeqCst), 2);
-        assert_eq!(state.inner_emit_hits.load(Ordering::SeqCst), 2);
+        let finalizer = rutis_handle_finalizer();
+        finalizer(host as usize as *mut c_void);
+    }
+}
 
-        let outer_id3 = rutis_on_sync(
-            rt,
-            b"reent/outer".as_ptr(),
-            b"reent/outer".len(),
-            Some(reentrant_outer_listener),
-            st_ptr,
-        );
-        state.self_id.store(outer_id3 as usize, Ordering::SeqCst);
-        assert_eq!(
-            rutis_emit_raw(
-                rt,
-                b"reent/outer".as_ptr(),
-                b"reent/outer".len(),
-                payload.as_ptr(),
-                payload.len()
-            ),
-            RUTIS_OK
-        );
-        assert_eq!(state.outer_hits.load(Ordering::SeqCst), 3);
-        assert_eq!(state.inner_emit_hits.load(Ordering::SeqCst), 3);
+extern "C" fn collect_stream_frame(frame_json: *const c_char, userdata: *mut c_void) {
+    let vec = unsafe { &mut *(userdata as *mut Vec<serde_json::Value>) };
+    let text = unsafe { CStr::from_ptr(frame_json) }.to_str().unwrap();
+    vec.push(serde_json::from_str(text).unwrap());
+}
 
-        // Reentrant `rutis_runtime_free` from inside `rutis_serial_raw` defers cleanup safely.
-        assert!(
-            rutis_on_sync(
-                rt,
-                b"reent/free".as_ptr(),
-                b"reent/free".len(),
-                Some(free_self_listener),
-                rt as *mut c_void
-            ) > 0
+#[test]
+fn stream_c_abi_delivers_watch_events_and_single_terminal_end_frame() {
+    unsafe {
+        let started = call_json(0, "host.start", r#"{"config":{"id":"watch-host"}}"#);
+        let host: u64 = started["host"].as_str().unwrap().parse().unwrap();
+
+        // Pull-mode stream via rutis_stream_open + rutis_stream_next.
+        let watch_op = CString::new("host.watch").unwrap();
+        let watch_params = CString::new(r#"{"loader":true}"#).unwrap();
+        let mut err: *mut RutisError = ptr::null_mut();
+        let stream = rutis_stream_open(host, watch_op.as_ptr(), watch_params.as_ptr(), &mut err);
+        assert!(!stream.is_null());
+        assert!(err.is_null());
+
+        let _ = call_json(host, "host.reconcile", r#"{"rows":[]}"#);
+        let frame_ptr = rutis_stream_next(stream, 1000, &mut err);
+        assert!(!frame_ptr.is_null());
+        let first_frame: serde_json::Value =
+            serde_json::from_str(&take_c_string(frame_ptr)).unwrap();
+        assert_eq!(first_frame["type"], "event");
+        assert_eq!(first_frame["seq"], 0);
+        rutis_stream_free(stream);
+
+        // Push-mode stream via rutis_stream + rutis_abort from background thread.
+        let abort_obj = call_json(0, "abort.create", "{}");
+        let abort_id: u64 = abort_obj["abort"].as_str().unwrap().parse().unwrap();
+        let host_for_bg = host;
+        let bg = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let _ = call_json(host_for_bg, "host.reconcile", r#"{"rows":[]}"#);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            rutis_abort(abort_id);
+        });
+
+        let push_params =
+            CString::new(format!(r#"{{"loader":true,"__abort":"{abort_id}"}}"#)).unwrap();
+        let mut frames: Vec<serde_json::Value> = Vec::new();
+        let rc = rutis_stream(
+            host,
+            watch_op.as_ptr(),
+            push_params.as_ptr(),
+            collect_stream_frame,
+            (&mut frames as *mut Vec<serde_json::Value>).cast::<c_void>(),
+            &mut err,
         );
-        assert_eq!(
-            rutis_serial_raw(
-                rt,
-                b"reent/free".as_ptr(),
-                b"reent/free".len(),
-                ptr::null(),
-                0,
-                ptr::null_mut()
-            ),
-            RUTIS_NO_RESULT
-        );
-        // `rt` was freed cleanly when the outer `rutis_serial_raw` returned.
+        bg.join().unwrap();
+        assert_eq!(rc, 0);
+        assert!(err.is_null());
+        assert!(frames.len() >= 2);
+        assert_eq!(frames.first().unwrap()["type"], "event");
+        let last = frames.last().unwrap();
+        assert_eq!(last["type"], "end");
+        assert_eq!(last["outcome"], "cancelled");
+
+        let _ = call_json(host, "host.shutdown", r#"{"deadlineMs":2000}"#);
+        rutis_drop(host);
     }
 }
