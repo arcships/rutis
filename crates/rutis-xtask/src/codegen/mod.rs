@@ -1,4 +1,5 @@
-//! Schema-driven C ABI header and canonical manifest generator and drift checker.
+//! Schema-driven C ABI header, canonical manifest, and Kotlin contract
+//! generator and drift checker.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -9,7 +10,10 @@ use rutis_ops::manifest::manifest;
 
 mod render;
 
-use render::render_c_header;
+use render::{render_c_header, render_kotlin_contract};
+
+const KOTLIN_CONTRACT_REL: &str =
+    "kotlin/rutis/rutis-host-ffi/src/main/kotlin/arcships/rutis/host/RutisOpsContract.kt";
 
 pub(crate) const ERROR_CODES: &[(&str, u32)] = &[
     ("INVALID_OP", codes::INVALID_OP),
@@ -90,17 +94,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let m = manifest();
     let header_path = repo.join("crates/rutis-ffi/include/rutis_ffi.h");
     let manifest_path = repo.join("crates/rutis-ops/manifest.json");
+    let kotlin_path = repo.join(KOTLIN_CONTRACT_REL);
 
     let header_content = render_c_header(&m);
     let manifest_content = format!(
         "{}\n",
         serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?
     );
+    let kotlin_content = render_kotlin_contract(&m);
     let symbol_count = verify_c_symbols(&repo, &header_content)?;
 
     if check {
         verify_file(&header_path, &header_content)?;
         verify_file(&manifest_path, &manifest_content)?;
+        verify_file(&kotlin_path, &kotlin_content)?;
         println!(
             "codegen --check: up to date (ops={}, c_symbols={}, errors={}, digest={})",
             m.ops.len(),
@@ -111,10 +118,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         write_if_changed(&header_path, &header_content)?;
         write_if_changed(&manifest_path, &manifest_content)?;
+        write_if_changed(&kotlin_path, &kotlin_content)?;
         println!(
-            "codegen: synced {} and {} (ops={}, c_symbols={}, errors={}, digest={})",
+            "codegen: synced {}, {}, and {} (ops={}, c_symbols={}, errors={}, digest={})",
             header_path.display(),
             manifest_path.display(),
+            kotlin_path.display(),
             m.ops.len(),
             symbol_count,
             ERROR_CODES.len(),
@@ -265,6 +274,26 @@ mod tests {
             verify_c_symbols(&repo, &header).unwrap(),
             EXPECTED_C_SYMBOLS.len()
         );
+    }
+
+    #[test]
+    fn kotlin_contract_contains_digest_ops_errors_and_symbols() {
+        let m = manifest();
+        let kt = render_kotlin_contract(&m);
+        assert!(kt.contains(&format!("const val ABI_VERSION: Int = {}", m.abi_version)));
+        assert!(kt.contains(&format!(
+            "const val MANIFEST_DIGEST: String = \"{}\"",
+            m.digest
+        )));
+        for op in &m.ops {
+            assert!(kt.contains(&format!("\"{}\"", op.name)));
+        }
+        for (name, val) in ERROR_CODES {
+            assert!(kt.contains(&format!("const val ERR_{name}: Int = {val}")));
+        }
+        for sym in EXPECTED_C_SYMBOLS {
+            assert!(kt.contains(&format!("\"{sym}\"")));
+        }
     }
 
     #[test]
