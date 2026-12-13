@@ -426,6 +426,9 @@ public enum FFIHostTestSuite {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("rutis-swift-drop-\(UUID().uuidString)")
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        // The Node runtime refuses to start without a package.json in the project dir (2002).
+        try Data("{\"name\":\"rutis-drop-reap\",\"private\":true}\n".utf8)
+            .write(to: tmp.appendingPathComponent("package.json"))
         defer { try? fm.removeItem(at: tmp) }
 
         guard let (rtName, runtimesConfig) = detectRuntimeConfig(repo: repo, projectDir: tmp.path) else {
