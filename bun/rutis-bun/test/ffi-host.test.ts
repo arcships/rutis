@@ -1,4 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   AbortHandle,
   ERR,
@@ -341,6 +345,44 @@ describe('Embedded Host', () => {
       expect(stopped.clean).toBe(true)
     } finally {
       host.drop()
+    }
+  })
+
+  test('drop and Symbol.dispose without shutdown terminate spawned runtime processes', () => {
+    const pidAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === 'EPERM'
+      }
+    }
+
+    const tmp = mkdtempSync(join(tmpdir(), 'rutis-bun-drop-reap-'))
+    const bunRuntime = resolve(fileURLToPath(new URL('..', import.meta.url)))
+    try {
+      for (const mode of ['drop', 'dispose'] as const) {
+        const host = Host.start({
+          config: {
+            id: `bun-${mode}-reap`,
+            runtimes: {
+              bun: { project: tmp, runtime: bunRuntime, program: process.execPath },
+            },
+          },
+        })
+        host.waitReady(15000)
+        const rt = host.status().runtimes.find(r => r.name === 'bun')
+        expect(rt?.pid).toBeDefined()
+        const pid = rt!.pid!
+        expect(pidAlive(pid)).toBe(true)
+
+        if (mode === 'drop') host.drop()
+        else host[Symbol.dispose]()
+
+        expect(pidAlive(pid)).toBe(false)
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
     }
   })
 })

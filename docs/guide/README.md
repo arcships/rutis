@@ -29,6 +29,7 @@
 | 我要… | 读 |
 | --- | --- |
 | 在自己的 Rust 产品里接入 rutis，把插件能力开放给别的开发者 | [做一个开放插件的宿主](open-host.md) |
+| 在 Python / Bun / Node 应用里通过 `librutis_ffi` 嵌入 rutis 宿主 | [在 Python、Bun 和 Node 中嵌入宿主](embedded-host-js-py.md) |
 
 ## 参考
 

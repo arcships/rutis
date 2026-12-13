@@ -29,6 +29,7 @@ Choose by what you want to do.
 | I want to… | Read |
 | --- | --- |
 | Build rutis into my own Rust product and open it to plugins by other developers | [Build a host open to plugins](open-host.en.md) |
+| Embed a rutis host inside a Python, Bun, or Node application via `librutis_ffi` | [Embed a host in Python, Bun, and Node](embedded-host-js-py.en.md) |
 
 ## Reference
 

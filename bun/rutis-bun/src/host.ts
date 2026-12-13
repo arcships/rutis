@@ -60,7 +60,10 @@ export interface HostWatchOptions {
 const DEFAULT_MAX_BATCH_FRAMES = 64
 const DEFAULT_MAX_BATCH_BYTES = 8 << 20
 
-const handleFinalizer = new FinalizationRegistry<{ ffi: RutisFFI; handle: bigint }>(({ ffi, handle }) => {
+const handleFinalizer = new FinalizationRegistry<{ ffi: RutisFFI; handle: bigint; isHost?: boolean }>(({ ffi, handle, isHost }) => {
+  if (isHost) {
+    try { ffi.callJson(handle, 'host.shutdown', { deadlineMs: 5000, killProcesses: true }) } catch {}
+  }
   ffi.drop(handle)
 })
 
@@ -205,6 +208,7 @@ export class Host {
   readonly listening: BoundListenerDto[]
   readonly warnings: string[]
   private dropped = false
+  private shutDown = false
   private readonly listenerTokens = new Map<bigint, number>()
   private readonly serviceTokens = new Map<string, number>()
 
@@ -214,7 +218,7 @@ export class Host {
     this.localChannel = res.localChannel ? new NativeChannel(BigInt(res.localChannel), ffi) : null
     this.listening = res.listening
     this.warnings = res.warnings
-    handleFinalizer.register(this, { ffi, handle: this.handle }, this)
+    handleFinalizer.register(this, { ffi, handle: this.handle, isHost: true }, this)
   }
 
   static start(options: HostStartRequest = {}, ffi: RutisFFI = getFFI()): Host {
@@ -316,7 +320,9 @@ export class Host {
   }
 
   shutdown(req: HostShutdownRequest = {}): HostShutdownResponse {
-    return this.ffi.callJson(this.handle, 'host.shutdown', req)
+    const res = this.ffi.callJson<HostShutdownResponse>(this.handle, 'host.shutdown', req)
+    if (res.clean || req.killProcesses) this.shutDown = true
+    return res
   }
 
   onSync(event: string, listener: FastEventHandler): bigint {
@@ -360,12 +366,25 @@ export class Host {
     if (this.dropped) return
     this.dropped = true
     handleFinalizer.unregister(this)
-    if (this.localChannel) this.localChannel.drop()
+    if (this.localChannel) {
+      try { this.localChannel.close('done') } catch {}
+      this.localChannel.drop()
+    }
+    if (!this.shutDown) {
+      this.shutDown = true
+      try {
+        this.ffi.callJson(this.handle, 'host.shutdown', { deadlineMs: 5000, killProcesses: true })
+      } catch {}
+    }
+    this.ffi.drop(this.handle)
     for (const token of this.listenerTokens.values()) this.ffi.releaseEventToken(token)
     this.listenerTokens.clear()
     for (const token of this.serviceTokens.values()) this.ffi.releaseServiceToken(token)
     this.serviceTokens.clear()
-    this.ffi.drop(this.handle)
+  }
+
+  close(): void {
+    this.drop()
   }
 
   [Symbol.dispose](): void {

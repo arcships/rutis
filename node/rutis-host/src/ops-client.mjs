@@ -134,7 +134,10 @@ export function loadNativeBinding(addonPath) {
   return loaded
 }
 
-const handleFinalizer = new FinalizationRegistry(({ binding, handle }) => {
+const handleFinalizer = new FinalizationRegistry(({ binding, handle, isHost }) => {
+  if (isHost) {
+    try { callJson(binding, handle, 'host.shutdown', { deadlineMs: 5000, killProcesses: true }) } catch {}
+  }
   try { binding.drop(handle) } catch {}
 })
 
@@ -270,6 +273,7 @@ export class NativeChannel {
 
 export class Host {
   #dropped = false
+  #shutDown = false
   #binding
 
   constructor(res, binding) {
@@ -279,7 +283,7 @@ export class Host {
     this.listening = res.listening
     this.warnings = res.warnings
     this.#binding = binding
-    handleFinalizer.register(this, { binding, handle: this.handle }, this)
+    handleFinalizer.register(this, { binding, handle: this.handle, isHost: true }, this)
   }
 
   static start(options = {}, binding = loadNativeBinding()) {
@@ -381,7 +385,9 @@ export class Host {
   }
 
   shutdown(req = {}) {
-    return callJson(this.#binding, this.handle, 'host.shutdown', req)
+    const res = callJson(this.#binding, this.handle, 'host.shutdown', req)
+    if (res.clean || req.killProcesses) this.#shutDown = true
+    return res
   }
 
   onSync(event, listener) {
@@ -416,8 +422,21 @@ export class Host {
     if (this.#dropped) return
     this.#dropped = true
     handleFinalizer.unregister(this)
-    if (this.localChannel) this.localChannel.drop()
+    if (this.localChannel) {
+      try { this.localChannel.close('done') } catch {}
+      this.localChannel.drop()
+    }
+    if (!this.#shutDown) {
+      this.#shutDown = true
+      try {
+        callJson(this.#binding, this.handle, 'host.shutdown', { deadlineMs: 5000, killProcesses: true })
+      } catch {}
+    }
     this.#binding.drop(this.handle)
+  }
+
+  close() {
+    this.drop()
   }
 
   [Symbol.dispose]() {

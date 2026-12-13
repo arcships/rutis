@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   AbortHandle,
   ERR,
@@ -280,5 +281,59 @@ test('live N-API Host lifecycle, watch + abort cancellation, and fast EventBus /
     assert.equal(stopped.clean, true)
   } finally {
     host.drop()
+  }
+})
+
+test('live N-API Host drop and Symbol.dispose without shutdown terminate spawned runtime processes', t => {
+  if (process.platform === 'win32') {
+    t.skip('POSIX process.kill(pid, 0) liveness probe requires Unix')
+    return
+  }
+  const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)))
+  const nodeRuntime = join(repoRoot, 'node', 'rutis-runtime')
+  const bunRuntime = join(repoRoot, 'bun', 'rutis-bun')
+  const tmp = mkdtempSync(join(tmpdir(), 'rutis-node-drop-reap-'))
+
+  const pidAlive = pid => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (err) {
+      return err.code === 'EPERM'
+    }
+  }
+
+  let rtName
+  let runtimes
+  if (existsSync(join(nodeRuntime, 'node_modules'))) {
+    rtName = 'node'
+    runtimes = { node: { project: tmp, runtime: nodeRuntime } }
+  } else {
+    try {
+      const bunBin = execFileSync('which', ['bun'], { encoding: 'utf8' }).trim()
+      rtName = 'bun'
+      runtimes = { bun: { project: tmp, runtime: bunRuntime, program: bunBin } }
+    } catch {
+      rmSync(tmp, { recursive: true, force: true })
+      t.skip('neither node/rutis-runtime dependencies nor bun is installed')
+      return
+    }
+  }
+
+  try {
+    for (const mode of ['drop', 'dispose']) {
+      const host = Host.start({ config: { id: `node-${mode}-reap`, runtimes } })
+      host.waitReady(15000)
+      const rt = host.status().runtimes.find(r => r.name === rtName)
+      assert.ok(rt && typeof rt.pid === 'number', `expected live ${rtName} runtime pid`)
+      assert.equal(pidAlive(rt.pid), true, `${rtName} pid ${rt.pid} should be alive before ${mode}`)
+
+      if (mode === 'drop') host.drop()
+      else host[Symbol.dispose]()
+
+      assert.equal(pidAlive(rt.pid), false, `${rtName} pid ${rt.pid} leaked after ${mode} without shutdown`)
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
   }
 })

@@ -333,8 +333,10 @@ class Host(_OwnedHandle):
         return WatchStream(self._ffi, self._ffi.stream_open(self._handle, "host.watch", params, abort=_resolve_abort(abort)), timeout_ms=timeout_ms, raw_frames=raw_frames)
 
     def shutdown(self, *, deadline_ms: int | None = None, kill_processes: bool = False, abort: AbortController | int | None = None) -> dict[str, Any]:
-        self._shut_down = True
-        return self._op("host.shutdown", {"killProcesses": bool(kill_processes), **({"deadlineMs": int(deadline_ms)} if deadline_ms is not None else {})}, abort)
+        res = self._op("host.shutdown", {"killProcesses": bool(kill_processes), **({"deadlineMs": int(deadline_ms)} if deadline_ms is not None else {})}, abort)
+        if res.get("clean") or kill_processes:
+            self._shut_down = True
+        return res
 
     def _retire_locked(self, cb: Any = None) -> None:
         if cb is not None and self._cb_depth > 0:
@@ -438,6 +440,14 @@ class Host(_OwnedHandle):
         return bytes(buf[: self.call_service_into(service, method, payload, buf, auto_grow=True)])
 
     def drop(self) -> None:
+        if self.local_channel is not None:
+            with contextlib.suppress(RutisFFIError):
+                if not self.local_channel.closed:
+                    self.local_channel.close("done")
+            self.local_channel.drop()
+        if self._handle and not self._shut_down:
+            with contextlib.suppress(RutisFFIError):
+                self.shutdown(deadline_ms=5000, kill_processes=True)
         super().drop()
         with self._cb_lock:
             self._event_callbacks.clear()
@@ -445,15 +455,7 @@ class Host(_OwnedHandle):
             self._retired_callbacks.clear()
 
     def close(self) -> None:
-        if self.local_channel is not None:
-            with contextlib.suppress(RutisFFIError):
-                if not self.local_channel.closed:
-                    self.local_channel.close("done")
-            self.local_channel.drop()
-        with contextlib.suppress(RutisFFIError):
-            if self._handle and not self._shut_down:
-                self.shutdown(deadline_ms=5000)
         self.drop()
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        self.close()
+        self.drop()
