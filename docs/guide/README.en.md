@@ -29,6 +29,7 @@ Choose by what you want to do.
 | I want to… | Read |
 | --- | --- |
 | Build rutis into my own Rust product and open it to plugins by other developers | [Build a host open to plugins](open-host.en.md) |
+| Embed a rutis host inside a Go, Swift 6, or Kotlin application via `librutis_ffi` | [Embed a host in Go, Swift 6, and Kotlin](embedded-host-native.en.md) |
 
 ## Reference
 

@@ -1,5 +1,10 @@
 import Foundation
 import RutisHost
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 private struct TestFailure: Error, CustomStringConvertible {
     let message: String
@@ -411,6 +416,66 @@ public enum FFIHostTestSuite {
         try expectEqual(shutdown.clean, true)
     }
 
+    public static func testDropAndDeinitWithoutShutdownTerminateRuntimeProcesses() throws {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("rutis-swift-drop-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        guard let (rtName, runtimesConfig) = detectRuntimeConfig(repo: repo, projectDir: tmp.path) else {
+            // Fallback when no external runtime is on PATH: verify drop() releases the handle without shutdown().
+            let started = try RutisHost.start(config: .object(["id": .string("swift-drop-no-rt")]))
+            started.host.drop()
+            do {
+                _ = try started.host.status()
+                throw TestFailure(message: "expected INVALID_HANDLE after drop()", file: #fileID, line: #line)
+            } catch let err as FFIError {
+                try expectEqual(err.errorCode, .invalidHandle)
+            }
+            return
+        }
+
+        // 1) Explicit drop() without shutdown().
+        let host1 = try RutisHost.start(
+            config: .object([
+                "id": .string("swift-drop-reap"),
+                "runtimes": runtimesConfig,
+            ])
+        ).host
+        _ = try host1.waitReady(timeoutMs: 15_000)
+        let pid1 = try expectUnwrap(
+            host1.status().runtimes.first(where: { $0.name == rtName })?.pid,
+            "live \(rtName) runtime pid before drop()"
+        )
+        try expect(pidIsAlive(pid1), "\(rtName) pid \(pid1) must be alive before drop()")
+        host1.drop()
+        try expect(!pidIsAlive(pid1), "\(rtName) pid \(pid1) leaked after drop() without shutdown()")
+
+        // 2) ARC deinit without calling shutdown() or drop().
+        var pid2: UInt32 = 0
+        try {
+            let host2 = try RutisHost.start(
+                config: .object([
+                    "id": .string("swift-deinit-reap"),
+                    "runtimes": runtimesConfig,
+                ])
+            ).host
+            _ = try host2.waitReady(timeoutMs: 15_000)
+            pid2 = try expectUnwrap(
+                host2.status().runtimes.first(where: { $0.name == rtName })?.pid,
+                "live \(rtName) runtime pid before deinit"
+            )
+            try expect(pidIsAlive(pid2), "\(rtName) pid \(pid2) must be alive before deinit")
+        }()
+        try expect(!pidIsAlive(pid2), "\(rtName) pid \(pid2) leaked after deinit without shutdown()")
+    }
+
     public static let allTests: [(String, @Sendable () async throws -> Void)] = [
         ("FFIHostTests.testABIVersionManifestAndPing", { try testABIVersionManifestAndPing() }),
         ("FFIHostTests.testStructuredErrorsAndConcurrentIsolation", { try await testStructuredErrorsAndConcurrentIsolation() }),
@@ -419,7 +484,90 @@ public enum FFIHostTestSuite {
         ("FFIHostTests.testSHMChannelDataPlane", { try testSHMChannelDataPlane() }),
         ("FFIHostTests.testEmbeddedHostLifecycleAndWatch", { try await testEmbeddedHostLifecycleAndWatch() }),
         ("FFIHostTests.testFastEventBusAndServiceBridge", { try testFastEventBusAndServiceBridge() }),
+        ("FFIHostTests.testDropAndDeinitWithoutShutdownTerminateRuntimeProcesses", { try testDropAndDeinitWithoutShutdownTerminateRuntimeProcesses() }),
     ]
+}
+
+private func pidIsAlive(_ pid: UInt32) -> Bool {
+    let rc = kill(pid_t(pid), 0)
+    return rc == 0 || errno == EPERM
+}
+
+private func detectRuntimeConfig(repo: URL, projectDir: String) -> (String, JSONValue)? {
+    let fm = FileManager.default
+    let nodeRuntime = repo.appendingPathComponent("node/rutis-runtime")
+    if fm.fileExists(atPath: nodeRuntime.appendingPathComponent("node_modules").path) {
+        return (
+            "node",
+            .object([
+                "node": .object([
+                    "project": .string(projectDir),
+                    "runtime": .string(nodeRuntime.path),
+                ]),
+            ])
+        )
+    }
+    let bunRuntime = repo.appendingPathComponent("bun/rutis-bun").path
+    if let bunPath = findExecutable(["bun"], extraPaths: ["/opt/homebrew/bin/bun", "/usr/local/bin/bun"]) {
+        return (
+            "bun",
+            .object([
+                "bun": .object([
+                    "project": .string(projectDir),
+                    "runtime": .string(bunRuntime),
+                    "program": .string(bunPath),
+                ]),
+            ])
+        )
+    }
+    for pyPath in findPython312Candidates() {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: pyPath)
+        proc.arguments = ["-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)"]
+        if (try? proc.run()) != nil {
+            proc.waitUntilExit()
+            if proc.terminationStatus == 0 {
+                setenv("PYTHONPATH", repo.appendingPathComponent("python/rutis").path, 1)
+                return (
+                    "py",
+                    .object([
+                        "py": .object([
+                            "project": .string(projectDir),
+                            "python": .string(pyPath),
+                        ]),
+                    ])
+                )
+            }
+        }
+    }
+    return nil
+}
+
+private func findExecutable(_ names: [String], extraPaths: [String]) -> String? {
+    let fm = FileManager.default
+    let pathDirs = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+    for name in names {
+        for dir in pathDirs {
+            let candidate = "\(dir)/\(name)"
+            if fm.isExecutableFile(atPath: candidate) { return candidate }
+        }
+    }
+    for candidate in extraPaths where fm.isExecutableFile(atPath: candidate) {
+        return candidate
+    }
+    return nil
+}
+
+private func findPython312Candidates() -> [String] {
+    var out: [String] = []
+    if let p = findExecutable(["python3.12", "python3"], extraPaths: ["/opt/homebrew/bin/python3.12"]) {
+        out.append(p)
+    }
+    if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/python3.12"),
+       !out.contains("/opt/homebrew/bin/python3.12") {
+        out.append("/opt/homebrew/bin/python3.12")
+    }
+    return out
 }
 
 private func expectUnwrap<T>(

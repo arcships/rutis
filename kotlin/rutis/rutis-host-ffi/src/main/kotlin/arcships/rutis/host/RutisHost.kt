@@ -34,6 +34,7 @@ class RutisHost internal constructor(
     val warnings: List<String>,
 ) : AutoCloseable {
     private val dropped = AtomicBoolean(false)
+    private val shutDown = AtomicBoolean(false)
 
     fun waitReady(timeoutMs: Long? = null, abort: AbortHandle? = null): Boolean {
         val params = buildParams(abort) {
@@ -248,7 +249,11 @@ class RutisHost internal constructor(
             if (killProcesses) put("killProcesses", true)
         }
         val raw = backend.call(handle, RutisOpsContract.OP_HOST_SHUTDOWN, params)
-        return rutisJson.decodeFromString(HostShutdownResult.serializer(), raw)
+        val result = rutisJson.decodeFromString(HostShutdownResult.serializer(), raw)
+        if (result.clean || killProcesses) {
+            shutDown.set(true)
+        }
+        return result
     }
 
     fun onSync(event: String, listener: (ByteArray) -> ByteArray?): Long =
@@ -318,11 +323,23 @@ class RutisHost internal constructor(
         }
     }
 
+    fun drop() = close()
+
     override fun close() {
         try {
             localChannel?.close()
         } finally {
             if (dropped.compareAndSet(false, true)) {
+                if (shutDown.compareAndSet(false, true)) {
+                    try {
+                        backend.call(
+                            handle,
+                            RutisOpsContract.OP_HOST_SHUTDOWN,
+                            """{"deadlineMs":5000,"killProcesses":true}""",
+                        )
+                    } catch (_: RutisFFIException) {
+                    }
+                }
                 backend.drop(handle)
             }
         }

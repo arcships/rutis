@@ -47,6 +47,8 @@ fun rutisFfiLibrary(): String? {
 
 tasks.test {
     useJUnitPlatform()
-    systemProperty("rutis.repo", rootProject.projectDir.resolve("../..").canonicalPath)
+    val repoRoot = rootProject.projectDir.resolve("../..")
+    systemProperty("rutis.repo", repoRoot.canonicalPath)
+    environment("PYTHONPATH", repoRoot.resolve("python/rutis").canonicalPath)
     rutisFfiLibrary()?.let { environment("RUTIS_FFI_LIB", it) }
 }

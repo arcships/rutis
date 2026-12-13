@@ -207,6 +207,26 @@ class RutisHostContractTest {
             assertTrue(shutdown.clean)
         }
         assertTrue(backend.droppedHandles.contains(host.handle))
+        assertEquals(1, backend.shutdownCalls.size)
+    }
+
+    @Test
+    fun closeWithoutShutdownCallsHostShutdownBeforeDrop() {
+        val backend = FakeRutisBackend()
+        val host = RutisHost.start(
+            backend,
+            HostStartOptions(config = buildJsonObject { put("id", "kt-close-no-shutdown") }),
+        )
+        // Close without invoking host.shutdown(): close() must shut down with killProcesses=true first.
+        host.close()
+        assertEquals(1, backend.shutdownCalls.size)
+        assertEquals(host.handle, backend.shutdownCalls[0].first)
+        assertTrue(backend.shutdownCalls[0].second.contains(""""killProcesses":true"""))
+        assertTrue(backend.droppedHandles.contains(host.handle))
+
+        // Idempotent second close/drop does not repeat shutdown.
+        host.drop()
+        assertEquals(1, backend.shutdownCalls.size)
     }
 
     @Test
@@ -235,6 +255,62 @@ class RutisHostContractTest {
             host.unregisterService("kv")
             assertTrue(host.shutdown(deadlineMs = 2000).clean)
         }
+
+        // Release a live host without calling shutdown().
+        val repoRoot = System.getProperty("rutis.repo")
+        val pyBin = findPython312Executable()
+        if (!repoRoot.isNullOrBlank() && pyBin != null) {
+            val tmpDir = java.nio.file.Files.createTempDirectory("rutis-kt-drop-").toFile()
+            try {
+                val cfg = buildJsonObject {
+                    put("id", "kt-live-close-no-shutdown")
+                    put(
+                        "runtimes",
+                        buildJsonObject {
+                            put(
+                                "py",
+                                buildJsonObject {
+                                    put("project", tmpDir.canonicalPath)
+                                    put("python", pyBin)
+                                },
+                            )
+                        },
+                    )
+                }
+                val host = RutisHost.start(ffi, HostStartOptions(config = cfg))
+                assertTrue(host.waitReady(timeoutMs = 15_000))
+                val pid = host.status().runtimes.firstOrNull { it.name == "py" }?.pid?.toLong()
+                assertNotNull(pid, "expected live python runtime pid")
+                assertTrue(ProcessHandle.of(pid).map { it.isAlive }.orElse(false), "py pid $pid should be alive")
+
+                host.close()
+                assertTrue(
+                    !ProcessHandle.of(pid).map { it.isAlive }.orElse(false),
+                    "py pid $pid leaked after RutisHost.close() without shutdown()",
+                )
+            } finally {
+                tmpDir.deleteRecursively()
+            }
+        } else {
+            val host = RutisHost.start(ffi, HostStartOptions(config = buildJsonObject { put("id", "kt-close-no-rt") }))
+            host.close()
+        }
+    }
+
+    private fun findPython312Executable(): String? {
+        for (candidate in listOf("python3.12", "python3", "/opt/homebrew/bin/python3.12")) {
+            try {
+                val p = ProcessBuilder(
+                    candidate,
+                    "-c",
+                    "import sys; sys.exit(1) if sys.version_info < (3, 12) else print(sys.executable)",
+                ).start()
+                val out = p.inputStream.bufferedReader().readText().trim()
+                if (p.waitFor() == 0 && out.isNotEmpty()) return out
+            } catch (_: Exception) {
+            }
+        }
+        return null
     }
 }
 
@@ -249,6 +325,7 @@ private class FakeRutisBackend : RutisBackend {
     val droppedHandles = HashSet<Long>()
     val abortedHandles = HashSet<Long>()
     val emittedEvents = ArrayList<Pair<String, ByteArray>>()
+    val shutdownCalls = ArrayList<Pair<Long, String>>()
 
     override fun abiVersion(): Int = RutisOpsContract.ABI_VERSION
 
@@ -289,7 +366,10 @@ private class FakeRutisBackend : RutisBackend {
         RutisOpsContract.OP_HOST_CHECK -> """{"ok":true,"rows":[],"issues":[]}"""
         RutisOpsContract.OP_HOST_OPEN_CHANNEL -> """{"channel":"${nextId.incrementAndGet()}"}"""
         RutisOpsContract.OP_HOST_CALL -> """{"result":"echo:hi"}"""
-        RutisOpsContract.OP_HOST_SHUTDOWN -> """{"clean":true,"stillRunning":[],"waiting":0}"""
+        RutisOpsContract.OP_HOST_SHUTDOWN -> {
+            shutdownCalls.add(handle to paramsJson)
+            """{"clean":true,"stillRunning":[],"waiting":0}"""
+        }
         else -> throw RutisFFIException(RutisOpsContract.ERR_INVALID_OP, "invalid_op", "unknown $op")
     }
 

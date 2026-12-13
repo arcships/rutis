@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -152,5 +153,84 @@ def apply(ctx, config):
 	want := "[py@2026-12-11T19:00Z] Hello, CrossLang at 2026-12-11T19:00Z"
 	if pyText != want {
 		t.Fatalf("unexpected 3-language response: got %q, want %q", pyText, want)
+	}
+}
+
+func pidAlive(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || err == syscall.EPERM
+}
+
+// TestCloseWithoutShutdownTerminatesRuntimeProcess verifies releasing a Go Host
+// via Close() without calling Shutdown() terminates spawned runtime subprocesses.
+func TestCloseWithoutShutdownTerminatesRuntimeProcess(t *testing.T) {
+	repo := repoRootFromGoHost(t)
+	tmp := t.TempDir()
+
+	var rtName string
+	var runtimes map[string]any
+	if py312 := findPython312(); py312 != "" {
+		t.Setenv("PYTHONPATH", filepath.Join(repo, "python", "rutis"))
+		rtName = "py"
+		runtimes = map[string]any{
+			"py": map[string]any{"project": tmp, "python": py312},
+		}
+	} else if bunPath, err := exec.LookPath("bun"); err == nil {
+		rtName = "bun"
+		runtimes = map[string]any{
+			"bun": map[string]any{
+				"project": tmp,
+				"runtime": filepath.Join(repo, "bun", "rutis-bun"),
+				"program": bunPath,
+			},
+		}
+	} else {
+		t.Skip("neither python >= 3.12 nor bun is installed")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	h, err := Start(ctx, StartOptions{
+		Config: map[string]any{
+			"id":       "go-close-without-shutdown",
+			"runtimes": runtimes,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitMS := uint64(15000)
+	if _, err := h.WaitReady(ctx, WaitReadyOptions{TimeoutMS: &waitMS}); err != nil {
+		_ = h.Close()
+		t.Fatalf("WaitReady: %v", err)
+	}
+	st, err := h.Status(ctx)
+	if err != nil {
+		_ = h.Close()
+		t.Fatalf("Status: %v", err)
+	}
+	var pid int
+	for _, rt := range st.Runtimes {
+		if rt.Name == rtName && rt.PID != nil {
+			pid = int(*rt.PID)
+			break
+		}
+	}
+	if pid <= 0 {
+		_ = h.Close()
+		t.Fatalf("expected live %s runtime pid in status: %+v", rtName, st.Runtimes)
+	}
+	if !pidAlive(pid) {
+		_ = h.Close()
+		t.Fatalf("%s runtime pid %d not alive before Close()", rtName, pid)
+	}
+
+	// Release without calling h.Shutdown().
+	if err := h.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if pidAlive(pid) {
+		t.Fatalf("%s runtime pid %d leaked after Close() without Shutdown()", rtName, pid)
 	}
 }

@@ -1239,13 +1239,10 @@ jobs:
       - name: swift build and the SDK's tests
         run: |
           cargo build -p rutis-host
-          cargo build --release -p rutis-ffi
           mkdir -p .build
           set -o pipefail
           swift build 2>&1 | tee .build/swift-build.log
-          TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-          RUTIS_HOST="$TARGET_DIR/debug/rutis-host" swift run RutisSelfTest
-          RUTIS_FFI_LIB="$TARGET_DIR/release/librutis_ffi.dylib" swift run RutisHostSelfTest
+          RUTIS_HOST="${CARGO_TARGET_DIR:-$PWD/target}/debug/rutis-host" swift run RutisSelfTest
       # Swift 6 strict concurrency (#630, #1273): `Package.swift` is
       # `swift-tools-version:6.0` with `swiftLanguageModes: [.v6]`, so the
       # build above already fails on any strict-concurrency diagnostic of
@@ -1333,6 +1330,11 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           python-version: '3.12'
+      - name: RutisHostSelfTest (Swift 6 embedded Host SDK)
+        run: |
+          cargo build --release -p rutis-ffi
+          TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+          RUTIS_FFI_LIB="$TARGET_DIR/release/librutis_ffi.dylib" swift run RutisHostSelfTest
       - name: cargo test (Swift rows)
         env:
           RUTIS_TEST_RUNTIMES: node,python,swift

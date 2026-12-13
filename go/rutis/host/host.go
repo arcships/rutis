@@ -391,7 +391,9 @@ func (h *Host) Shutdown(ctx context.Context, opts ShutdownOptions) (*ShutdownRes
 	if err != nil {
 		return nil, err
 	}
-	h.shutdownDone.Store(true)
+	if resp.Clean || opts.KillProcesses {
+		h.shutdownDone.Store(true)
+	}
 	return &resp, nil
 }
 
@@ -409,7 +411,7 @@ func (h *Host) Close() error {
 		id := h.id.Swap(0)
 		if id != 0 {
 			if !h.shutdownDone.Swap(true) {
-				_, _ = rawCallDirect(id, "host.shutdown", `{"deadlineMs":2000}`)
+				_, _ = rawCallDirect(id, "host.shutdown", `{"deadlineMs":5000,"killProcesses":true}`)
 			}
 			dropHandle(id)
 		}

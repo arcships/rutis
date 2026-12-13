@@ -34,6 +34,7 @@ private final class OwnedStreamPointer: @unchecked Sendable {
 public final class RutisHost: Sendable {
     private struct State {
         var dropped: Bool = false
+        var shutDown: Bool = false
         var eventTokens: [UInt64: UInt] = [:]
         var serviceTokens: [String: UInt] = [:]
     }
@@ -302,24 +303,41 @@ public final class RutisHost: Sendable {
     }
 
     public func shutdown(deadlineMs: UInt64? = nil, killProcesses: Bool = false) throws -> HostShutdownResponse {
-        try library.call(
+        let resp: HostShutdownResponse = try library.call(
             handle: rawHandle,
             op: RutisABI.Op.hostShutdown,
             params: ShutdownWire(deadlineMs: deadlineMs, killProcesses: killProcesses)
         )
+        if resp.clean || killProcesses {
+            state.withLock { $0.shutDown = true }
+        }
+        return resp
+    }
+
+    public func close() {
+        drop()
     }
 
     public func drop() {
-        let (shouldDrop, eventTokens, serviceTokens) = state.withLock { st -> (Bool, [UInt], [UInt]) in
-            if st.dropped { return (false, [], []) }
+        let (shouldDrop, needShutdown, eventTokens, serviceTokens) = state.withLock { st -> (Bool, Bool, [UInt], [UInt]) in
+            if st.dropped { return (false, false, [], []) }
             st.dropped = true
+            let needShutdown = !st.shutDown
+            st.shutDown = true
             let ev = Array(st.eventTokens.values)
             let svc = Array(st.serviceTokens.values)
             st.eventTokens.removeAll()
             st.serviceTokens.removeAll()
-            return (true, ev, svc)
+            return (true, needShutdown, ev, svc)
         }
         guard shouldDrop else { return }
+        if needShutdown {
+            _ = try? library.callRaw(
+                handle: rawHandle,
+                op: RutisABI.Op.hostShutdown,
+                paramsJSON: #"{"deadlineMs":5000,"killProcesses":true}"#
+            )
+        }
         library.drop(rawHandle)
         for token in eventTokens { FastCallbackTable.shared.removeEvent(token: token) }
         for token in serviceTokens { FastCallbackTable.shared.removeService(token: token) }

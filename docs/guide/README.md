@@ -29,6 +29,7 @@
 | 我要… | 读 |
 | --- | --- |
 | 在自己的 Rust 产品里接入 rutis，把插件能力开放给别的开发者 | [做一个开放插件的宿主](open-host.md) |
+| 在 Go / Swift 6 / Kotlin 应用里通过 `librutis_ffi` 嵌入 rutis 宿主 | [在 Go、Swift 6 和 Kotlin 中嵌入宿主](embedded-host-native.md) |
 
 ## 参考
 
