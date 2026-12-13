@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -293,6 +293,8 @@ test('live N-API Host drop and Symbol.dispose without shutdown terminate spawned
   const nodeRuntime = join(repoRoot, 'node', 'rutis-runtime')
   const bunRuntime = join(repoRoot, 'bun', 'rutis-bun')
   const tmp = mkdtempSync(join(tmpdir(), 'rutis-node-drop-reap-'))
+  // The Node runtime refuses to start without a package.json in the project dir (2002).
+  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 'rutis-drop-reap', private: true }))
 
   const pidAlive = pid => {
     try {
