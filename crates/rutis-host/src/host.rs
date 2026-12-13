@@ -146,6 +146,17 @@ impl Host {
 
     /// [`Host::start`], with what an embedding program adds.
     pub async fn start_with(config: &HostConfig, embedding: Embedding) -> Result<Self, Error> {
+        Self::start_with_npm_runtime(config, embedding, None).await
+    }
+
+    /// Like [`Host::start_with`], additionally naming a runtime row whose
+    /// session resolves unprefixed npm/module names (for example an attached
+    /// in-process Node or Bun runtime).
+    pub async fn start_with_npm_runtime(
+        config: &HostConfig,
+        embedding: Embedding,
+        npm_runtime: Option<&str>,
+    ) -> Result<Self, Error> {
         config.check_listener_tokens()?;
         // Event failures print as the protocol says (`rutis: listener of
         // <name> in <where> failed: <ErrorName>: <message>`); the rest as
@@ -268,10 +279,16 @@ impl Host {
         // The rows `<row>:<plugin>` (a connection row's, a local runtime's),
         // and with a Node runtime the names no runtime prefixes. Last: a
         // name another resolver takes stays theirs.
-        let node = mount.runtimes.iter().any(|(name, _)| name == "node");
-        let sessions = Arc::new(match node {
-            true => SessionResolver::npm(mount.catalog, "node"),
-            false => SessionResolver::new(mount.catalog),
+        let npm_row = npm_runtime.or_else(|| {
+            mount
+                .runtimes
+                .iter()
+                .any(|(name, _)| name == "node")
+                .then_some("node")
+        });
+        let sessions = Arc::new(match npm_row {
+            Some(row) => SessionResolver::npm(mount.catalog, row),
+            None => SessionResolver::new(mount.catalog),
         });
         for (_, handle) in &mount.runtimes {
             sessions.runtime(handle.clone());
@@ -457,6 +474,16 @@ impl Host {
             .dispose()
             .await
             .map_err(|error| format!("stopping the {name} runtime: {error}"))
+    }
+
+    /// Attach an in-process runtime plugin under `name`, registering its
+    /// [`RuntimeHandle`] with the loader's [`SessionResolver`] so `<name>:<plugin>`
+    /// rows resolve and track readiness identically to spawned local runtimes.
+    pub fn attach_runtime(&mut self, name: String, handle: RuntimeHandle, fiber: FiberView) {
+        self.sessions.runtime(handle.clone());
+        self.sessions.follow_row(&name);
+        self.runtimes.push((name.clone(), handle));
+        self.fibers.push((name, fiber));
     }
 
     /// Wait until every runtime runs and its rows may start, or say which
@@ -779,6 +806,40 @@ impl Host {
         let gone = rutis_bridge::pipe::processes_ended();
         if tokio::time::timeout(KILLED_EXIT, gone).await.is_err() {
             let left = rutis_bridge::pipe::running_processes();
+            errln!("rutis-host: processes {left:?} did not end when killed");
+        }
+    }
+
+    /// Wait up to `time` for this host's own runtime processes (and no other
+    /// host's in the same process) to exit and be reaped.
+    pub async fn own_processes_exit(&self, time: Duration) -> Result<(), Unfinished> {
+        let ended = async {
+            for (_, processes) in &self.processes {
+                processes.ended().await;
+            }
+        };
+        tokio::time::timeout(time, ended)
+            .await
+            .map_err(|_| Unfinished::Processes(format!("{}s passed", time.as_secs_f64())))
+    }
+
+    /// Kill only this host's own runtime processes and wait up to
+    /// [`KILLED_EXIT`] for them to exit.
+    pub async fn kill_own_processes(&self) {
+        for (_, processes) in &self.processes {
+            processes.kill();
+        }
+        let ended = async {
+            for (_, processes) in &self.processes {
+                processes.ended().await;
+            }
+        };
+        if tokio::time::timeout(KILLED_EXIT, ended).await.is_err() {
+            let left: Vec<u32> = self
+                .processes
+                .iter()
+                .filter_map(|(_, processes)| processes.pid())
+                .collect();
             errln!("rutis-host: processes {left:?} did not end when killed");
         }
     }

@@ -15,7 +15,9 @@ use shuttle::sync::MutexGuard;
 #[cfg(not(rutis_shuttle))]
 use std::sync::{Condvar, Mutex, MutexGuard};
 
-use crate::channel::{Channel, ChannelError, Close, Closer, Receiver, Sender};
+use crate::channel::{
+    Channel, ChannelError, Close, Closer, Receiver, RecvIntoOutcome, RecvOutcome, Sender,
+};
 
 /// Messages buffered per direction before `send` blocks.
 pub const CAPACITY: usize = 64;
@@ -75,6 +77,27 @@ impl Direction {
             state.waiting -= 1;
         }
         state
+    }
+
+    /// Wait up to `timeout` for a change, counted in `waiting` under test.
+    fn wait_timeout<'a>(
+        &self,
+        state: MutexGuard<'a, State>,
+        timeout: std::time::Duration,
+    ) -> (MutexGuard<'a, State>, bool) {
+        #[cfg(test)]
+        let state = {
+            let mut state = state;
+            state.waiting += 1;
+            state
+        };
+        #[allow(unused_mut)]
+        let (mut state, wait_res) = self.changed.wait_timeout(state, timeout).unwrap();
+        #[cfg(test)]
+        {
+            state.waiting -= 1;
+        }
+        (state, wait_res.timed_out())
     }
 
     /// How many threads wait on this direction now.
@@ -175,6 +198,111 @@ impl Receiver for MemoryReceiver {
                 None => {}
             }
             state = self.incoming.wait(state);
+        }
+    }
+
+    fn try_recv(&mut self) -> Result<RecvOutcome, ChannelError> {
+        let mut state = self.incoming.state.lock().unwrap();
+        if *self.own.lock().unwrap() {
+            return Err(ChannelError::Closed {
+                reason: "closed here".into(),
+            });
+        }
+        if let Some(message) = state.queue.pop_front() {
+            self.incoming.changed.notify_all();
+            return Ok(RecvOutcome::Frame(message));
+        }
+        match &state.closed {
+            Some(Close::Done) => Ok(RecvOutcome::Closed),
+            Some(why) => Err(ended(why)),
+            None if state.finished => Ok(RecvOutcome::Closed),
+            None => Ok(RecvOutcome::Timeout),
+        }
+    }
+
+    fn recv_timeout(&mut self, timeout: std::time::Duration) -> Result<RecvOutcome, ChannelError> {
+        if timeout.is_zero() {
+            return self.try_recv();
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        let mut state = self.incoming.state.lock().unwrap();
+        loop {
+            if *self.own.lock().unwrap() {
+                return Err(ChannelError::Closed {
+                    reason: "closed here".into(),
+                });
+            }
+            if let Some(message) = state.queue.pop_front() {
+                self.incoming.changed.notify_all();
+                return Ok(RecvOutcome::Frame(message));
+            }
+            match &state.closed {
+                Some(Close::Done) => return Ok(RecvOutcome::Closed),
+                Some(why) => return Err(ended(why)),
+                None if state.finished => return Ok(RecvOutcome::Closed),
+                None => {}
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return Ok(RecvOutcome::Timeout);
+            }
+            let (next_state, timed_out) = self.incoming.wait_timeout(state, deadline - now);
+            state = next_state;
+            if timed_out && state.queue.is_empty() && state.closed.is_none() && !state.finished {
+                return Ok(RecvOutcome::Timeout);
+            }
+        }
+    }
+
+    fn recv_into(
+        &mut self,
+        dst: &mut [u8],
+        timeout: Option<std::time::Duration>,
+    ) -> Result<RecvIntoOutcome, ChannelError> {
+        let deadline = timeout.map(|dur| std::time::Instant::now() + dur);
+        let mut state = self.incoming.state.lock().unwrap();
+        loop {
+            if *self.own.lock().unwrap() {
+                return Err(ChannelError::Closed {
+                    reason: "closed here".into(),
+                });
+            }
+            if let Some(front) = state.queue.front() {
+                let needed = front.len();
+                if needed > dst.len() {
+                    return Ok(RecvIntoOutcome::TooSmall { needed });
+                }
+                let message = state.queue.pop_front().unwrap();
+                dst[..needed].copy_from_slice(&message);
+                self.incoming.changed.notify_all();
+                return Ok(RecvIntoOutcome::Frame(needed));
+            }
+            match &state.closed {
+                Some(Close::Done) => return Ok(RecvIntoOutcome::Closed),
+                Some(why) => return Err(ended(why)),
+                None if state.finished => return Ok(RecvIntoOutcome::Closed),
+                None => {}
+            }
+            match deadline {
+                None => {
+                    state = self.incoming.wait(state);
+                }
+                Some(limit) => {
+                    let now = std::time::Instant::now();
+                    if now >= limit {
+                        return Ok(RecvIntoOutcome::Timeout);
+                    }
+                    let (next_state, timed_out) = self.incoming.wait_timeout(state, limit - now);
+                    state = next_state;
+                    if timed_out
+                        && state.queue.is_empty()
+                        && state.closed.is_none()
+                        && !state.finished
+                    {
+                        return Ok(RecvIntoOutcome::Timeout);
+                    }
+                }
+            }
         }
     }
 

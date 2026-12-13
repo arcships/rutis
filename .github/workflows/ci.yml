@@ -817,6 +817,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
+      - name: rutis-ops and FFI contract codegen check
+        run: cargo run -p rutis-xtask --locked -- codegen --check
       # Plugin guides and examples use the author and host layers only; the
       # hidden `rutis::internal` is for rutis's own crates (#617).
       - name: no rutis::internal in the guides and examples

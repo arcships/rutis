@@ -8,12 +8,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
+mod codegen;
+
 const SHARED_CRATES: [&str; 4] = ["rutis", "tokio", "tokio-util", "serde_json"];
 const ALLOCATOR_SYMBOLS: [&str; 3] = ["__rust_alloc", "__rust_dealloc", "__rust_realloc"];
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("codegen") => {
+            if let Err(error) = codegen::run(&args[1..]) {
+                eprintln!("codegen: {error}");
+                process::exit(1);
+            }
+        }
         Some("inspect") => {
             if let Err(error) = inspect(&args[1..]) {
                 eprintln!("inspect: {error}");
@@ -37,7 +45,9 @@ fn main() {
             process::exit(1);
         }
         None => {
-            eprintln!("usage: cargo xtask pack-plugin … | pack-sdk-bundle … | inspect …");
+            eprintln!(
+                "usage: cargo xtask codegen [--check] | pack-plugin … | pack-sdk-bundle … | inspect …"
+            );
             process::exit(1);
         }
     }

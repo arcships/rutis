@@ -60,10 +60,75 @@ pub trait Sender: Send {
     fn enable_binary_framing(&mut self) {}
 }
 
+/// Outcome of a non-blocking or bounded-wait receive on a [`Receiver`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecvOutcome {
+    Frame(Vec<u8>),
+    Closed,
+    Timeout,
+}
+
+/// Outcome of receiving directly into a caller-provided slice without
+/// intermediate heap allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecvIntoOutcome {
+    Frame(usize),
+    /// Next frame exceeds `dst.len()`; the frame remains unread at the head of
+    /// the receiver so the caller can retry with a slice of at least `needed`
+    /// bytes.
+    TooSmall {
+        needed: usize,
+    },
+    Closed,
+    Timeout,
+}
+
 pub trait Receiver: Send {
     /// Block until the next message; `Ok(None)` when the far end finished
     /// normally.
     fn recv(&mut self) -> Result<Option<Vec<u8>>, ChannelError>;
+
+    /// Non-blocking poll for one ready message; returns [`RecvOutcome::Timeout`]
+    /// immediately when no message is queued and the channel remains open.
+    fn try_recv(&mut self) -> Result<RecvOutcome, ChannelError> {
+        self.recv_timeout(std::time::Duration::ZERO)
+    }
+
+    /// Block up to `timeout` for the next message. Transports that support
+    /// timed waiting return [`RecvOutcome::Timeout`] when the deadline expires.
+    fn recv_timeout(&mut self, _timeout: std::time::Duration) -> Result<RecvOutcome, ChannelError> {
+        self.recv()
+            .map(|opt| opt.map_or(RecvOutcome::Closed, RecvOutcome::Frame))
+    }
+
+    /// Receive the next message directly into `dst`, waiting up to `timeout`
+    /// (`None` blocks until available). Implementations that buffer or map
+    /// frames in memory (`memory::pair`, `pipe::shm`) leave an oversized frame
+    /// unread and return [`RecvIntoOutcome::TooSmall`].
+    fn recv_into(
+        &mut self,
+        dst: &mut [u8],
+        timeout: Option<std::time::Duration>,
+    ) -> Result<RecvIntoOutcome, ChannelError> {
+        let outcome = match timeout {
+            Some(limit) => self.recv_timeout(limit)?,
+            None => self.recv()?.map_or(RecvOutcome::Closed, RecvOutcome::Frame),
+        };
+        match outcome {
+            RecvOutcome::Frame(bytes) => {
+                if bytes.len() > dst.len() {
+                    Ok(RecvIntoOutcome::TooSmall {
+                        needed: bytes.len(),
+                    })
+                } else {
+                    dst[..bytes.len()].copy_from_slice(&bytes);
+                    Ok(RecvIntoOutcome::Frame(bytes.len()))
+                }
+            }
+            RecvOutcome::Closed => Ok(RecvIntoOutcome::Closed),
+            RecvOutcome::Timeout => Ok(RecvIntoOutcome::Timeout),
+        }
+    }
 
     /// Whether this receiver can switch to binary length-prefixed framing after
     /// the NDJSON greeting line. Custom wrappers default to `false` so wire

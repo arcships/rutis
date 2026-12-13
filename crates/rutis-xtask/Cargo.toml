@@ -10,5 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 rutis-dylib-meta = { path = "../rutis-dylib-meta" }
+rutis-ops = { path = "../rutis-ops" }
+serde_json = "1"
 sha2 = "0.10"
 toml = "0.9"

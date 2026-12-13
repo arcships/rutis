@@ -1,0 +1,1697 @@
+{
+  "abi_version": 1,
+  "ops_version": "1.0.0",
+  "digest": "c9c0a86b67f108a1e05fe5c8219ec83f4de6f4e024e0116a2927e0f7fb56862c",
+  "ops": [
+    {
+      "name": "abort.cancel",
+      "mode": "call",
+      "summary": "Trigger cancellation on an Abort handle.",
+      "handle_kind": "Abort",
+      "request_type": "EmptyRequest",
+      "response_type": "AbortCancelResponse"
+    },
+    {
+      "name": "abort.create",
+      "mode": "call",
+      "summary": "Create a cancellation token handle for aborting calls or streams.",
+      "request_type": "EmptyRequest",
+      "response_type": "AbortCreateResponse"
+    },
+    {
+      "name": "channel.close",
+      "mode": "call",
+      "summary": "Close a channel endpoint with `done`, `replaced`, or `rejected` reason.",
+      "handle_kind": "Channel",
+      "request_type": "ChannelCloseRequest",
+      "response_type": "ChannelCloseResponse"
+    },
+    {
+      "name": "channel.memoryPair",
+      "mode": "call",
+      "summary": "Create an in-process full-duplex memory channel pair.",
+      "request_type": "EmptyRequest",
+      "response_type": "ChannelPairResponse"
+    },
+    {
+      "name": "channel.shmAttach",
+      "mode": "call",
+      "summary": "Attach a peer channel endpoint from shared-memory and wakeup socket file descriptors.",
+      "request_type": "ShmAttachRequest",
+      "response_type": "SingleChannelResponse"
+    },
+    {
+      "name": "channel.shmCreate",
+      "mode": "call",
+      "summary": "Create the host endpoint and peer file descriptors for a cross-process SHM channel.",
+      "request_type": "ShmChannelRequest",
+      "response_type": "ShmCreateResponse"
+    },
+    {
+      "name": "channel.shmPair",
+      "mode": "call",
+      "summary": "Create a paired POSIX shared-memory SPSC ring channel (`shm-v1`).",
+      "request_type": "ShmChannelRequest",
+      "response_type": "ChannelPairResponse"
+    },
+    {
+      "name": "handle.drop",
+      "mode": "call",
+      "summary": "Idempotently release an owned handle.",
+      "request_type": "HandleDropRequest",
+      "response_type": "HandleDropResponse"
+    },
+    {
+      "name": "host.call",
+      "mode": "call",
+      "summary": "Invoke a method on any service provided to the Host (`#[rutis::service]`, row, peer, or fast FFI).",
+      "handle_kind": "Host",
+      "request_type": "HostCallRequest",
+      "response_type": "HostCallResponse"
+    },
+    {
+      "name": "host.check",
+      "mode": "call",
+      "summary": "Dry-run validate rows, dependencies, cycles, and service clashes without starting plugins.",
+      "handle_kind": "Host",
+      "request_type": "HostCheckRequest",
+      "response_type": "CheckReportDto"
+    },
+    {
+      "name": "host.diagnostics",
+      "mode": "call",
+      "summary": "Collect kernel fiber/service diagnostics, row dependency graph, and observability summary.",
+      "handle_kind": "Host",
+      "request_type": "HostDiagnosticsRequest",
+      "response_type": "HostDiagnosticsResponse"
+    },
+    {
+      "name": "host.edit",
+      "mode": "call",
+      "summary": "Apply an imperative row edit (`create`, `update`, `set_disabled`, `remove`, `reload_row`, etc.).",
+      "handle_kind": "Host",
+      "request_type": "HostEditRequest",
+      "response_type": "HostEditResponse"
+    },
+    {
+      "name": "host.entries",
+      "mode": "call",
+      "summary": "Inspect composed loader entries, schemas, metadata, and validation states.",
+      "handle_kind": "Host",
+      "request_type": "HostEntriesRequest",
+      "response_type": "HostEntriesResponse"
+    },
+    {
+      "name": "host.openChannel",
+      "mode": "call",
+      "summary": "Open a new in-process or shared-memory Session channel directly into this Host.",
+      "handle_kind": "Host",
+      "request_type": "HostOpenChannelRequest",
+      "response_type": "SingleChannelResponse"
+    },
+    {
+      "name": "host.reconcile",
+      "mode": "call",
+      "summary": "Reconcile desired row layers on a running Host.",
+      "handle_kind": "Host",
+      "request_type": "HostReconcileRequest",
+      "response_type": "ReconcileReportDto"
+    },
+    {
+      "name": "host.reload",
+      "mode": "call",
+      "summary": "Atomically validate and reload a full HostConfig with rollback on new failures.",
+      "handle_kind": "Host",
+      "request_type": "HostReloadRequest",
+      "response_type": "HostReloadResponse"
+    },
+    {
+      "name": "host.shutdown",
+      "mode": "call",
+      "summary": "Gracefully unload all rows and runtimes on the Host within a bounded deadline.",
+      "handle_kind": "Host",
+      "request_type": "HostShutdownRequest",
+      "response_type": "HostShutdownResponse"
+    },
+    {
+      "name": "host.start",
+      "mode": "call",
+      "summary": "Start an embedded rutis Host and optional in-process language runtime channel.",
+      "request_type": "HostStartRequest",
+      "response_type": "HostStartResponse"
+    },
+    {
+      "name": "host.status",
+      "mode": "call",
+      "summary": "Return structured and formatted status of rows, services, runtimes, and in-flight calls.",
+      "handle_kind": "Host",
+      "request_type": "EmptyRequest",
+      "response_type": "HostStatusDto"
+    },
+    {
+      "name": "host.waitReady",
+      "mode": "call",
+      "summary": "Wait until every configured and in-process runtime has greeted and released its rows.",
+      "handle_kind": "Host",
+      "request_type": "HostWaitReadyRequest",
+      "response_type": "HostWaitReadyResponse"
+    },
+    {
+      "name": "host.watch",
+      "mode": "stream",
+      "summary": "Stream live loader, service, fiber, and kernel error events from a running Host.",
+      "handle_kind": "Host",
+      "request_type": "HostWatchRequest",
+      "response_type": "EmptyResponse",
+      "stream_event_type": "HostWatchEventDto"
+    },
+    {
+      "name": "system.ping",
+      "mode": "call",
+      "summary": "Return ABI version, ops version, and canonical manifest SHA-256 digest.",
+      "request_type": "EmptyRequest",
+      "response_type": "PingResponse"
+    }
+  ],
+  "schemas": {
+    "AbortCancelResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cancelled"
+      ],
+      "title": "AbortCancelResponse",
+      "type": "object"
+    },
+    "AbortCreateResponse": {
+      "$defs": {
+        "HandleId": {
+          "description": "Opaque 64-bit handle identifier encoded as a decimal string.",
+          "pattern": "^[0-9]+$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "abort": {
+          "$ref": "#/$defs/HandleId"
+        }
+      },
+      "required": [
+        "abort"
+      ],
+      "title": "AbortCreateResponse",
+      "type": "object"
+    },
+    "ChannelCloseRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "description": "`\"done\"` (default), `\"replaced\"`, or `\"rejected\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ChannelCloseRequest",
+      "type": "object"
+    },
+    "ChannelCloseResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "title": "ChannelCloseResponse",
+      "type": "object"
+    },
+    "ChannelPairResponse": {
+      "$defs": {
+        "HandleId": {
+          "description": "Opaque 64-bit handle identifier encoded as a decimal string.",
+          "pattern": "^[0-9]+$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "left": {
+          "$ref": "#/$defs/HandleId"
+        },
+        "right": {
+          "$ref": "#/$defs/HandleId"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "title": "ChannelPairResponse",
+      "type": "object"
+    },
+    "CheckReportDto": {
+      "$defs": {
+        "RowCheckDto": {
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "status",
+            "warnings"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "issues": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/RowCheckDto"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok",
+        "rows",
+        "issues"
+      ],
+      "title": "CheckReportDto",
+      "type": "object"
+    },
+    "EmptyRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "EmptyRequest",
+      "type": "object"
+    },
+    "EmptyResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "EmptyRequest",
+      "type": "object"
+    },
+    "HandleDropRequest": {
+      "$defs": {
+        "HandleId": {
+          "description": "Opaque 64-bit handle identifier encoded as a decimal string.",
+          "pattern": "^[0-9]+$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/HandleId"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "title": "HandleDropRequest",
+      "type": "object"
+    },
+    "HandleDropResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "dropped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "dropped"
+      ],
+      "title": "HandleDropResponse",
+      "type": "object"
+    },
+    "HostCallRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "default": [],
+          "items": true,
+          "type": "array"
+        },
+        "method": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "method"
+      ],
+      "title": "HostCallRequest",
+      "type": "object"
+    },
+    "HostCallResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "result": true
+      },
+      "required": [
+        "result"
+      ],
+      "title": "HostCallResponse",
+      "type": "object"
+    },
+    "HostCheckRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "rows": {
+          "items": true,
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows"
+      ],
+      "title": "HostCheckRequest",
+      "type": "object"
+    },
+    "HostDiagnosticsRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "includeObservability": {
+          "default": false,
+          "type": "boolean"
+        },
+        "includeSites": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "HostDiagnosticsRequest",
+      "type": "object"
+    },
+    "HostDiagnosticsResponse": {
+      "$defs": {
+        "ObservabilitySummaryDto": {
+          "properties": {
+            "metricsCount": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mode": {
+              "type": "string"
+            },
+            "samplesCount": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sitesCount": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "mode",
+            "metricsCount",
+            "samplesCount",
+            "sitesCount"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "backlogCount": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bindingCount": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "observability": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ObservabilitySummaryDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pluginCount": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rowDependencies": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "object"
+        },
+        "shuttingDown": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "shuttingDown",
+        "text",
+        "pluginCount",
+        "bindingCount",
+        "backlogCount",
+        "rowDependencies"
+      ],
+      "title": "HostDiagnosticsResponse",
+      "type": "object"
+    },
+    "HostEditRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "oneOf": [
+        {
+          "properties": {
+            "action": {
+              "const": "create",
+              "type": "string"
+            },
+            "config": {
+              "default": null
+            },
+            "disabled": {
+              "default": false,
+              "type": "boolean"
+            },
+            "group": {
+              "default": false,
+              "type": "boolean"
+            },
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "inject": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "instanced": {
+              "default": false,
+              "type": "boolean"
+            },
+            "isolate": {
+              "additionalProperties": true,
+              "default": {},
+              "type": "object"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "position": {
+              "format": "uint",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "update",
+              "type": "string"
+            },
+            "config": true,
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "config"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "set_disabled",
+              "type": "string"
+            },
+            "disabled": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "disabled"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "set_inject",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "inject": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "inject"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "set_isolate",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "isolate": {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "isolate"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "rename_module",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "move_to",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "position": {
+              "format": "uint",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "remove",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "timeout_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "reload_row",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "timeout_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "HostEditRequest"
+    },
+    "HostEditResponse": {
+      "$defs": {
+        "FailureDto": {
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "error"
+          ],
+          "type": "object"
+        },
+        "ReconcileReportDto": {
+          "properties": {
+            "failures": {
+              "items": {
+                "$ref": "#/$defs/FailureDto"
+              },
+              "type": "array"
+            },
+            "issues": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "newFailures": {
+              "items": {
+                "$ref": "#/$defs/FailureDto"
+              },
+              "type": "array"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "warnings",
+            "issues",
+            "newFailures",
+            "failures"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReconcileReportDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "HostEditResponse",
+      "type": "object"
+    },
+    "HostEntriesRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "HostEntriesRequest",
+      "type": "object"
+    },
+    "HostEntriesResponse": {
+      "$defs": {
+        "EntryDto": {
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "meta": true,
+            "options": true,
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rejected": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "schema": true,
+            "status": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "status",
+            "options",
+            "meta"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/EntryDto"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "title": "HostEntriesResponse",
+      "type": "object"
+    },
+    "HostOpenChannelRequest": {
+      "$defs": {
+        "TransportKind": {
+          "enum": [
+            "memory",
+            "shm"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "shmRingCapacity": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "transport": {
+          "$ref": "#/$defs/TransportKind",
+          "default": "memory"
+        }
+      },
+      "title": "HostOpenChannelRequest",
+      "type": "object"
+    },
+    "HostReconcileRequest": {
+      "$defs": {
+        "LayerDto": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "patches": {
+              "items": true,
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "patches"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "editableLayer": {
+          "description": "Name of the editable layer (`\"rutis.json\"` by default for `rows`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "layers": {
+          "description": "Explicit multi-layer patch stack (`layers` overrides `rows` when set).",
+          "items": {
+            "$ref": "#/$defs/LayerDto"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "rows": {
+          "description": "Shorthand single-layer row list (`rutis.json` layer).",
+          "items": true,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "title": "HostReconcileRequest",
+      "type": "object"
+    },
+    "HostReloadRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "config": true
+      },
+      "required": [
+        "config"
+      ],
+      "title": "HostReloadRequest",
+      "type": "object"
+    },
+    "HostReloadResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "rows": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stopped": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows",
+        "stopped",
+        "warnings"
+      ],
+      "title": "HostReloadResponse",
+      "type": "object"
+    },
+    "HostShutdownRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "deadlineMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "killProcesses": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "HostShutdownRequest",
+      "type": "object"
+    },
+    "HostShutdownResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "clean": {
+          "type": "boolean"
+        },
+        "stillRunning": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unfinished": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "waiting": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "clean",
+        "stillRunning",
+        "waiting"
+      ],
+      "title": "HostShutdownResponse",
+      "type": "object"
+    },
+    "HostStartRequest": {
+      "$defs": {
+        "LocalRuntimeSpec": {
+          "additionalProperties": false,
+          "properties": {
+            "anchor": {
+              "description": "Project directory anchor used for status and error reporting.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "Row name of the embedded language runtime (e.g. `\"node\"`, `\"py\"`, `\"go\"`, `\"swift\"`, `\"kotlin\"`).",
+              "type": "string"
+            },
+            "npmDefault": {
+              "default": false,
+              "description": "Route unprefixed npm/module names to this embedded runtime.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "TransportKind": {
+          "enum": [
+            "memory",
+            "shm"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "description": "Inline `rutis.json` configuration object."
+        },
+        "configPath": {
+          "description": "Path to a `rutis.json` file on disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "localRuntime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalRuntimeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional in-process language runtime mounted on a paired channel."
+        },
+        "persistEdits": {
+          "default": false,
+          "description": "Persist imperative `host.edit` mutations back to `config_path` when true.",
+          "type": "boolean"
+        },
+        "shmRingCapacity": {
+          "description": "Optional power-of-two per-direction ring size when `transport == \"shm\"`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "transport": {
+          "$ref": "#/$defs/TransportKind",
+          "default": "memory",
+          "description": "Transport used for `local_runtime` (`\"memory\"` default, or `\"shm\"`)."
+        }
+      },
+      "title": "HostStartRequest",
+      "type": "object"
+    },
+    "HostStartResponse": {
+      "$defs": {
+        "BoundListenerDto": {
+          "properties": {
+            "address": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "address"
+          ],
+          "type": "object"
+        },
+        "HandleId": {
+          "description": "Opaque 64-bit handle identifier encoded as a decimal string.",
+          "pattern": "^[0-9]+$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/HandleId"
+        },
+        "id": {
+          "type": "string"
+        },
+        "listening": {
+          "items": {
+            "$ref": "#/$defs/BoundListenerDto"
+          },
+          "type": "array"
+        },
+        "localChannel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandleId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "host",
+        "id",
+        "listening",
+        "warnings"
+      ],
+      "title": "HostStartResponse",
+      "type": "object"
+    },
+    "HostStatusDto": {
+      "$defs": {
+        "StatusCallDto": {
+          "properties": {
+            "elapsedMs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "from": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "method": {
+              "type": "string"
+            },
+            "service": {
+              "type": "string"
+            },
+            "to": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "service",
+            "method",
+            "elapsedMs"
+          ],
+          "type": "object"
+        },
+        "StatusRowDto": {
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "instance": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "state"
+          ],
+          "type": "object"
+        },
+        "StatusRuntimeDto": {
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "pid": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "state"
+          ],
+          "type": "object"
+        },
+        "StatusServiceDto": {
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "provider": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/StatusCallDto"
+          },
+          "type": "array"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/StatusRowDto"
+          },
+          "type": "array"
+        },
+        "runtimes": {
+          "items": {
+            "$ref": "#/$defs/StatusRuntimeDto"
+          },
+          "type": "array"
+        },
+        "services": {
+          "items": {
+            "$ref": "#/$defs/StatusServiceDto"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "rows",
+        "services",
+        "runtimes",
+        "calls"
+      ],
+      "title": "HostStatusDto",
+      "type": "object"
+    },
+    "HostWaitReadyRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "timeoutMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "HostWaitReadyRequest",
+      "type": "object"
+    },
+    "HostWaitReadyResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "ready": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ready"
+      ],
+      "title": "HostWaitReadyResponse",
+      "type": "object"
+    },
+    "HostWatchEventDto": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "oneOf": [
+        {
+          "properties": {
+            "detail": true,
+            "kind": {
+              "const": "loader_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "change": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "service_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key",
+            "change"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "fiber_status",
+              "type": "string"
+            },
+            "plugin_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "plugin_id",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "kernel_error",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "HostWatchEventDto"
+    },
+    "HostWatchRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "errors": {
+          "default": true,
+          "type": "boolean"
+        },
+        "fibers": {
+          "default": false,
+          "type": "boolean"
+        },
+        "loader": {
+          "default": true,
+          "type": "boolean"
+        },
+        "services": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "HostWatchRequest",
+      "type": "object"
+    },
+    "PingResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "abiVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "manifestDigest": {
+          "type": "string"
+        },
+        "opsVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "abiVersion",
+        "opsVersion",
+        "manifestDigest"
+      ],
+      "title": "PingResponse",
+      "type": "object"
+    },
+    "ReconcileReportDto": {
+      "$defs": {
+        "FailureDto": {
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "error"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "failures": {
+          "items": {
+            "$ref": "#/$defs/FailureDto"
+          },
+          "type": "array"
+        },
+        "issues": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "newFailures": {
+          "items": {
+            "$ref": "#/$defs/FailureDto"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "warnings",
+        "issues",
+        "newFailures",
+        "failures"
+      ],
+      "title": "ReconcileReportDto",
+      "type": "object"
+    },
+    "ShmAttachRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "recvWakeFd": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "sendWakeFd": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "shmFd": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shmFd",
+        "sendWakeFd",
+        "recvWakeFd"
+      ],
+      "title": "ShmAttachRequest",
+      "type": "object"
+    },
+    "ShmChannelRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ringCapacity": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "ShmChannelRequest",
+      "type": "object"
+    },
+    "ShmCreateResponse": {
+      "$defs": {
+        "HandleId": {
+          "description": "Opaque 64-bit handle identifier encoded as a decimal string.",
+          "pattern": "^[0-9]+$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "hostChannel": {
+          "$ref": "#/$defs/HandleId"
+        },
+        "peerRecvWakeFd": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "peerSendWakeFd": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "shmFd": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hostChannel",
+        "shmFd",
+        "peerSendWakeFd",
+        "peerRecvWakeFd"
+      ],
+      "title": "ShmCreateResponse",
+      "type": "object"
+    },
+    "SingleChannelResponse": {
+      "$defs": {
+        "HandleId": {
+          "description": "Opaque 64-bit handle identifier encoded as a decimal string.",
+          "pattern": "^[0-9]+$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "channel": {
+          "$ref": "#/$defs/HandleId"
+        }
+      },
+      "required": [
+        "channel"
+      ],
+      "title": "SingleChannelResponse",
+      "type": "object"
+    }
+  }
+}
