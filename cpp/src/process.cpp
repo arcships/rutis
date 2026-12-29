@@ -22,6 +22,12 @@ unsigned __k32_GetLastError();
 #include <windows.h>
 #else
 #include <fcntl.h>
+#ifndef __ftl_windows__
+#include <signal.h>
+#endif
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -194,7 +200,12 @@ struct ChildProcess::Impl {
         for (auto& s : args) argv.push_back(s.data());
         argv.push_back(nullptr);
         std::vector<std::string> secrets;
-        for (auto p=environ;*p;++p) {
+#ifdef __APPLE__
+        auto environment = *_NSGetEnviron();
+#else
+        auto environment = environ;
+#endif
+        for (auto p=environment; *p; ++p) {
             std::string entry=*p;
             if (entry.starts_with("RUTIS_TOKEN_") || entry.starts_with("RUTIS_TOKEN="))
                 secrets.push_back(entry.substr(0,entry.find('=')));
