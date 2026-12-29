@@ -83,7 +83,7 @@ bool wait_readable(const std::vector<Socket>& sockets, Millis timeout) {
         FD_SET(fd, &set);
     }
     auto ms = std::max<int64_t>(0, timeout.count());
-    timeval tv{static_cast<long>(ms/1000), static_cast<long>((ms%1000)*1000)};
+    timeval tv{static_cast<long>(ms/1000), static_cast<int>((ms%1000)*1000)};
     int n = select(highest+1, &set, nullptr, nullptr, &tv);
 #ifndef _WIN32
     if (n < 0 && errno == EINTR) return false;

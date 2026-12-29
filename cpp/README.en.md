@@ -1,6 +1,6 @@
 # Experimental Rutis C++20 host
 
-[中文](README.md)
+[中文](README.md) · [Core decision and Rust FFI comparison](../docs/design-cpp-core-2026-12-30.en.md)
 
 > **Experimental scope** This directory builds separately and is outside the release train. The protocol profile, package format, C++ API and native Rust entry may change. Keep existing applications on the released host. Only load trusted sources and libraries. In-process plugins share the host's privileges.
 >

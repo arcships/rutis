@@ -1,6 +1,6 @@
 # Rutis C++20 底座（实验）
 
-[English](README.en.md)
+[English](README.en.md) · [底座设计决策与 Rust FFI 对照](../docs/design-cpp-core-2026-12-30.md)
 
 > **实验范围** 本目录单独构建，未加入正式发行流程。协议、包格式、C++ API 和 Rust 原生入口都可能变更。现有应用继续使用已发布的宿主。只加载可信的源码与动态库，进程内插件拥有宿主权限。
 >
