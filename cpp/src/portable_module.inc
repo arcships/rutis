@@ -17,7 +17,11 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <cerrno>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#else
 extern char** environ;
+#endif
 #endif
 
 namespace rutis::detail {
@@ -92,7 +96,12 @@ extern "C" RUTIS_EXPORT int rutis_entry(rutis::Module* m) noexcept {
         for (auto& arg : argv) ptrs.push_back(arg.data());
         ptrs.push_back(nullptr);
         pid_t pid{};
-        if (posix_spawnp(&pid,cc.c_str(),nullptr,nullptr,ptrs.data(),environ))
+#ifdef __APPLE__
+        auto environment=*_NSGetEnviron();
+#else
+        auto environment=environ;
+#endif
+        if (posix_spawnp(&pid,cc.c_str(),nullptr,nullptr,ptrs.data(),environment))
             throw std::runtime_error("cannot start C++ compiler, set RUTIS_CXX");
         int rc=0;
         while (waitpid(pid,&rc,0)<0) if (errno!=EINTR) throw std::runtime_error("compiler wait failed");

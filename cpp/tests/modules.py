@@ -169,6 +169,79 @@ def live(root):
             p.wait()
 
 
+def busy_counter(root):
+    """Hold a real v1 write until the host has seen a candidate."""
+    from host_session import session
+    src = root/"counter/plugin.cpp"
+    # Short listener calls let the owner poll for reload while the first
+    # native write is still pending. Later calls run the usual code.
+    gate = """if (!ctx.number(ctx.state())) {
+            while (!ctx.cancelled() && !ctx.number(ctx.serial("gate",ctx.list()))) {}
+        }
+        auto n="""
+    src.write_text(src.read_text().replace("auto n=", gate))
+    py = root/"welcome.py"
+    py.write_text(py.read_text().replace('    class Welcome:', '''
+    async def gate():
+        Path(__file__).with_name("waiting").touch()
+        await asyncio.sleep(.02)
+        return int(Path(__file__).with_name("release").exists())
+    ctx.on("gate", gate)
+
+    class Welcome:'''))
+    v2 = (root/"updates/counter-v2.cpp").read_text()
+    host = subprocess.Popen([HOST, "run", "--stdio", "--wait-ready"], cwd=root, env=ENV,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            encoding="utf8", errors="replace")
+    _, read, request, call, _ = session(host, "counter")
+    try:
+        assert json.loads(read()[7:])["ok"]
+        def generations():
+            return {key: row["generation"] for key, row in request("inspect")["graph"].items()
+                    if key in ("welcome", "counter", "audit")}
+        old = generations()
+        ticket = request("start", target="counter.next")
+        for _ in range(500):
+            if (root/"waiting").exists():
+                break
+            time.sleep(.01)
+        assert (root/"waiting").exists(), request("result", ticket=ticket)
+        src.write_text(v2)
+        request("reload", refresh=["counter"], fail="counter: state busy, retry reload")
+        assert generations() == old and call("audit.count") == 0
+        (root/"release").touch()
+        for _ in range(500):
+            reply = request("result", ticket=ticket)
+            if reply["done"]:
+                break
+            time.sleep(.01)
+        assert reply == {"done": True, "value": 1}, reply
+        assert call("audit.count") == 1
+        src.write_text(v2.replace("ctx.save(record);", 'ctx.save(record); ctx.fail("migration rejected");'))
+        request("reload", refresh=["counter"], fail="counter: migration rejected")
+        assert generations() == old and call("welcome.read") == 2 and call("audit.count") == 2
+        src.write_text(v2)
+        request("reload", refresh=["counter"])
+        new = generations()
+        assert old["audit"] == new["audit"] and all(old[k] != new[k] for k in ("welcome", "counter"))
+        assert call("counter.details") == {"count": 2, "label": "requests"}
+        assert call("welcome.read") == 3 and call("audit.count") == 3
+        request("shutdown")
+        assert host.wait(timeout=15) == 0
+    finally:
+        if host.poll() is None:
+            (root/"release").touch()
+            host.kill()
+            host.wait()
+    assert json.loads(run("invoke", "counter.details", "[]", root/"rutis.json")) == {
+        "count": 0, "label": "requests"}
+    print("PASS busy counter, rejection, retry, count=3 audit=3, restart count=0", flush=True)
+
+
+with tempfile.TemporaryDirectory(prefix="rutis busy ") as folder:
+    busy_counter(shutil.copytree(CPP/"examples/modules", Path(folder)/"project"))
+
+
 def remote_module():
     from remote import running, PORT, LISTEN, dial, service, call, until, request
     with tempfile.TemporaryDirectory(prefix="rutis remote cpp ") as tmp:

@@ -1,5 +1,10 @@
 #include "value_data.hpp"
 #include <charconv>
+#ifdef __APPLE__
+#include <cerrno>
+#include <cstdlib>
+#include <xlocale.h>
+#endif
 #include <cmath>
 #include <istream>
 #include <iterator>
@@ -124,8 +129,21 @@ struct Reader {
             if (r.ec==std::errc{} && r.ptr==last) return u;
         }
         double d;
+#ifdef __APPLE__
+        // Apple's libc++ may omit floating-point from_chars. The grammar was
+        // validated above. Use a private C locale without changing other threads.
+        auto locale=newlocale(LC_NUMERIC_MASK,"C",nullptr);
+        if (!locale) throw std::runtime_error("cannot create numeric locale");
+        char* end=nullptr;
+        errno=0;
+        d=strtod_l(first,&end,locale);
+        bool underflow=errno==ERANGE && d==0;
+        freelocale(locale);
+        if (end!=last || underflow || !std::isfinite(d)) fail();
+#else
         auto r=std::from_chars(first,last,d);
         if (r.ec!=std::errc{} || r.ptr!=last || !std::isfinite(d)) fail();
+#endif
         return d;
     }
     Value read(unsigned depth) {

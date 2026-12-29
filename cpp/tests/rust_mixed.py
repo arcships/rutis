@@ -10,7 +10,8 @@ import time
 
 import psutil
 
-from rust_workflow import CPP, change, clients, session
+from host_session import session
+from rust_workflow import CPP, change, clients
 from rust_native_workflow import IMAGE
 
 
@@ -136,15 +137,12 @@ def exercise(app, user, stage, env, versions, unsupported):
     p = subprocess.Popen([runtime(user), "run", "--stdio", "--wait-ready"], cwd=app, env=env,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          encoding="utf8", errors="replace")
-    _, read, request, call, _ = session(p)
+    _, read, request, call, generation = session(p, "meter")
     proc = psutil.Process(p.pid)
     refresh = ["meter", "local_meter"]
 
     def local(who, method, *args):
         return request("call", instance=who, service="meter", method=method, args=args)
-
-    def generation():
-        return request("inspect")["graph"]["meter"]["generation"]
 
     try:
         assert json.loads(read()[7:])["ok"]

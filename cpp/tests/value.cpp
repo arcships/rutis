@@ -30,9 +30,11 @@ void test() {
     check(Value::parse("-9223372036854775808").dump()=="-9223372036854775808","min int64");
     check(Value::parse("9007199254740992")!=Value::parse("9007199254740993"),"exact integers");
     check(Value::parse("9007199254740993")>Value::parse("9007199254740992.0"),"mixed number precision");
+    check(Value::parse("[-1.25e-1,0.25]").at(0)==Value(-0.125),"decimal exponent");
+    check(Value::parse("5e-324")==Value(std::numeric_limits<double>::denorm_min()),"subnormal");
     check(Value(-1.25)<Value(-1) && Value(0)<Value(0.1),"mixed number comparison");
     check(Value::parse(R"({"id":42,"type":"reference"})").is_object(),"opaque token collision");
-    for (auto s : {""," ","01","-","-.3","0.","1e","1e4000","[1,]","{} x","{1:2}","[",
+    for (auto s : {""," ","01","-","-.3","0.","1e","1e4000","1e-4000","[1,]","{} x","{1:2}","[",
                    "null0","\"unclosed","\"\n\"","\"\\x40\"","\"\\ud800\"","\"\\udc00\"",
                    "\"\xc0\x80\"","\"\xe0\x80\x80\"","\"\xed\xa0\x80\"","\"\xf4\x90\x80\x80\""})
         reject(s);
