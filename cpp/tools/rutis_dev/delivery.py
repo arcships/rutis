@@ -1,0 +1,201 @@
+"""Use the shipped C++ host for all checks, test calls, development and deployment."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from zipfile import ZipFile, ZIP_DEFLATED
+
+from . import rust
+from .packages import Error, encode, plain, sources
+from .project import CONFIG, LOCK
+
+HOME = Path(__file__).resolve().parents[2]
+SDK = HOME/"include/rutis/module.hpp"
+EXE = "rutis-host.exe" if os.name=="nt" else "rutis-host"
+
+
+def executable():
+    override = os.environ.get("RUTIS_HOST")
+    candidates = ([Path(override)] if override else
+                  [HOME/"bin"/EXE, HOME.parent/"target/ftlc/release"/EXE, HOME.parent/"target/ftlc/bin"/EXE])
+    for path in candidates:
+        if path.is_file():
+            return path.resolve()
+    raise Error("build rutis-host first or set RUTIS_HOST")
+
+
+def python_sdk():
+    for path in [HOME/"python", HOME.parent/"python/rutis"]:
+        if (path/"rutis/__main__.py").is_file():
+            return path
+    return None
+
+
+def run(root,*args,host=None,**kwargs):
+    env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    if host is None:
+        host=executable()
+        py=python_sdk()
+    else:
+        py=host.parent.parent/"python"
+        for key in ("PYTHONPATH","RUTIS_PYTHON_PATH","FTLC","FTLC_SOURCE","RUTIS_HOST","RUTIS_OPENSSL_DIR"):
+            env.pop(key,None)
+    if py and py.is_dir():
+        env["RUTIS_PYTHON_PATH"]=str(py)
+    if any(host.parent.glob("libssl-*-x64.dll")):
+        env["RUTIS_OPENSSL_DIR"]=str(host.parent)
+    result=subprocess.run([host,*args],cwd=root,env=env,**kwargs)
+    if result.returncode:
+        raise SystemExit(result.returncode)
+    return result
+
+
+def tests(root,host=None):
+    files=sorted((root/"tests").glob("*.json"))
+    if not files:
+        raise Error("no cases, add tests/*.json")
+    for path in files:
+        run_cases(path,host.parent.parent/"app" if host else root,host)
+
+
+def run_cases(path,root,host):
+    cases=[]
+    if path.is_file():
+        items=json.loads(path.read_bytes())
+        if not isinstance(items,list):
+            raise Error(f"{path.name}: expected an array of cases")
+        for i,item in enumerate(items,1):
+            if (not isinstance(item,dict) or not isinstance(item.get("call"),str)
+                    or not isinstance(item.get("args",[]),list) or ("expect" in item)==("error" in item)):
+                raise Error(f"{path.name}:{i}: expected call and either expect or error")
+            cases.append((f"{path.name}:{i}",item))
+    if not cases:
+        raise Error("no cases, add tests/*.json")
+    requests=[dict(op="call",target=c["call"],args=c.get("args",[])) for _,c in cases]
+    requests.append({"op":"shutdown"})
+    result=run(root,"run","--stdio",host=host,timeout=90,stdout=subprocess.PIPE,
+               input=b"".join(json.dumps(c).encode()+b"\n" for c in requests))
+    replies=[json.loads(line[7:]) for line in result.stdout.splitlines() if line.startswith(b"rutis> ")]
+    if len(replies)!=len(cases)+2 or not replies[0]["ok"] or not replies[-1]["ok"]:
+        raise Error("incomplete host test session")
+    for (where,case),reply in zip(cases,replies[1:]):
+        if "error" in case:
+            ok=not reply["ok"] and case["error"] in reply["error"]
+        else:
+            ok=reply["ok"] and encode(reply["value"])==encode(case["expect"])
+        if not ok:
+            raise Error(f"{where} {case['call']}: expected {case}, got {reply}")
+        print(f"PASS {where} {case['call']}")
+
+
+def stage(project, target, host):
+    root=project.root
+    installed=project.verified()
+    payload=sources(root,project.meta)
+    payload[CONFIG]=encode(project.config)
+    payload[LOCK]=encode(project.old)
+    for key in ("LICENSE","LICENSE.md"):
+        if plain(root/key).is_file():
+            payload[key]=(root/key).read_bytes()
+    for name,data in installed.items():
+        payload[".rutis/"+name]=data
+    for key,data in payload.items():
+        path=target/"app"/key
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(data)
+        if rust.binary_file(key):
+            path.chmod(0o755)
+    binary=target/"bin"
+    binary.mkdir()
+    shutil.copy2(host,binary/EXE)
+    for key in ("LICENSE","FTLC-LICENSE","OPENSSL-LICENSE"):
+        src=HOME/key
+        if src.is_file():
+            shutil.copy2(src,target)
+    if not (target/"LICENSE").exists() and (HOME.parent/"LICENSE").is_file():
+        shutil.copy2(HOME.parent/"LICENSE",target)
+    if os.name=="nt":
+        for directory in (host.parent,Path(os.environ.get("RUTIS_OPENSSL_DIR","C:/msys64/ucrt64/bin"))):
+            for v in (4,3):
+                pair=[directory/f"lib{lib}-{v}-x64.dll" for lib in ("ssl","crypto")]
+                if all(p.is_file() for p in pair):
+                    for p in pair:
+                        shutil.copy2(p,binary)
+                    license=directory.parent/"share/licenses/openssl/LICENSE"
+                    if license.is_file():
+                        shutil.copy2(license,target/"OPENSSL-LICENSE")
+                    break
+            else:
+                continue
+            break
+        compiler=Path(os.environ.get("FTLC_SOURCE",HOME.parent/"target/ftlc/toolchain/upstream"))
+        if (compiler/"LICENSE").is_file() and not (target/"FTLC-LICENSE").exists():
+            shutil.copy2(compiler/"LICENSE",target/"FTLC-LICENSE")
+    if "py" in project.meta["plugins"].values() or any(p["kind"]=="py" for p in project.pins.values()):
+        py=python_sdk()
+        if not py:
+            raise Error("missing Rutis Python SDK")
+        shutil.copytree(py/"rutis",target/"python/rutis",ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
+    if os.name=="nt":
+        shutil.copy2(HOME/"tools/native.ps1",binary)
+        (target/"run.ps1").write_text('''$ErrorActionPreference="Stop"
+$env:RUTIS_PYTHON_PATH=Join-Path $PSScriptRoot "python"
+$env:RUTIS_OPENSSL_DIR=Join-Path $PSScriptRoot "bin"
+if (!$args.Count) { $args=@("run") }
+Push-Location (Join-Path $PSScriptRoot "app")
+try { & "$PSScriptRoot/bin/native.ps1" "$PSScriptRoot/bin/rutis-host.exe" @args }
+finally { Pop-Location }
+exit $LASTEXITCODE
+''',encoding="utf8")
+    else:
+        p=target/"run"
+        p.write_text('''#!/bin/sh
+set -eu
+cd "$(dirname "$0")/app"
+export RUTIS_PYTHON_PATH="$PWD/../python"
+if [ "$#" = 0 ]; then set -- run; fi
+exec ../bin/rutis-host "$@"
+''',encoding="utf8")
+        p.chmod(0o755)
+
+
+def bundle(project,out):
+    host=executable()
+    name=project.meta["name"]+"-"+project.meta["version"]+".zip"
+    out.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        target=Path(tmp).resolve()/"staged"
+        stage(project,target,host)
+        archive=target.parent/name
+        with ZipFile(archive,"w",compression=ZIP_DEFLATED) as z:
+            for f in sorted(target.rglob("*")):
+                if f.is_file():
+                    z.write(f,f.relative_to(target))
+        extracted=target.parent/"unpacked"
+        with ZipFile(archive) as z:
+            z.extractall(extracted)
+        staged=extracted/"bin"/EXE
+        if os.name!="nt":
+            staged.chmod(0o755)
+            for program in (extracted/"app").rglob("bin/plugin"):
+                program.chmod(0o755)
+        run(extracted/"app","check","--strict",host=staged,timeout=90,stdout=subprocess.DEVNULL)
+        if any((project.root/"tests").glob("*.json")):
+            tests(project.root,host=staged)
+        elif set(rust.KINDS).intersection(project.meta["plugins"].values()) or any(p["kind"] in rust.KINDS for p in project.pins.values()):
+            # A schema check does not run the Rust load hook. Refuse a bundle
+            # whose fresh deployment cannot start even without an app suite.
+            started=run(extracted/"app","run","--stdio",host=staged,timeout=60,
+                        input=b'{"op":"shutdown"}\n',stdout=subprocess.PIPE)
+            replies=[json.loads(line[7:]) for line in started.stdout.splitlines() if line.startswith(b"rutis> ")]
+            if len(replies)!=2 or not all(reply["ok"] for reply in replies) or any(
+                    row["state"]!="running" for row in replies[0]["value"]["rows"].values()):
+                raise Error("deployed Rust application failed to start")
+        with archive.open("rb") as stream:
+            digest=hashlib.file_digest(stream,"sha256").hexdigest()
+        archive.replace(out/name)
+        (out/(name+".sha256")).write_text(digest+"  "+name+"\n",encoding="ascii")
+    print(f"bundled {out/name}")

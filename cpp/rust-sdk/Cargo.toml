@@ -1,0 +1,12 @@
+[package]
+name = "rutis-plugin"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Process plugin SDK for the Rutis C++ host"
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+serde_json = "1"

@@ -1,0 +1,115 @@
+# 在 Rutis C++ 宿主中使用 Rust 插件
+
+[English](rust.en.md)
+
+Rutis 用 `rust:名称` 加载预编译的本机程序。C++ 宿主、常规安装、测试、热重载与打包都不需要 Cargo。只安装来自可信作者的插件，程序会以当前用户权限运行。开发命令需要 Python 3.12+。下列 PowerShell 示例在 Windows SDK 的解压目录运行。仓库中的入口是 `cpp/rutis.ps1`，Unix 安装目录使用 `./rutis`。
+
+## 进程内插件和状态迁移
+
+用 `rust-native:名称` 运行可信的 Rust 动态库。它与 C++ 插件共享宿主进程、服务图和事务式热更新。需要崩溃隔离时继续使用 `rust:名称`。已安装的包不能通过 update 更改运行模式。
+
+在 Windows SDK 旁将 native-demo-sources.zip 解压到 demo 目录。只使用预编译产物时执行以下命令。此示例需要 Python 3.12+。
+
+```powershell
+$r = (Resolve-Path .\rutis.ps1).Path
+$env:RUTIS_REGISTRY = (Resolve-Path ..\demo\registry).Path
+& $r -C ..\demo\shop install --frozen
+& $r -C ..\demo\shop test
+& $r -C ..\demo\shop dev --stdio
+```
+
+在同一个会话里逐行输入。先查看进程号，调用一次 welcome，再查看快照，重载后可检查计数是否延续。
+
+```json
+{"op":"call","target":"textkit.pid"}
+{"op":"call","target":"welcome.read"}
+{"op":"call","target":"textkit.snapshot"}
+{"op":"reload","refresh":["textkit"]}
+{"op":"call","target":"textkit.snapshot"}
+{"op":"inspect"}
+{"op":"shutdown"}
+```
+
+welcome.read 返回 `18`，两次快照的 stats.total 均为 1。inspect 中 modules.textkit.backend 为 rust-native，graph.textkit.state_version 为 2。离线应用解压后直接运行 `.\run.ps1 invoke welcome.read '[]'`。
+
+作者可用 `new words --kind rust-native` 创建独立包，或在应用里用 `plugin words --lang rust-native`。在 words/src/lib.rs 实现 NativePlugin，通过 `export_native!(TextKit)` 导出入口。运行 `build words` 或在独立包内运行 `build`，首次构建后可加 --locked。Cargo 输出 cdylib，按平台发布 DLL、SO 或 dylib。作者侧会在独立进程中读取动态库清单。发布和安装使用下文的通用命令。修改本地 Rust 源码后显式 build，开发宿主监听生成的库。安装包通过 update 换代。其它插件的编辑不会调用 Cargo。
+
+Rust 类型、内存分配器和指针都留在本代库内。通过 `ctx.state()?` 读取当前实例的 JSON 快照，`ctx.save(value)?` 暂存写入。调用成功才提交。相同版本沿用旧快照。字段变更时提升 STATE_VERSION 并在 NativePlugin 实现中迁移，例如将 calls 改为 stats.total。
+
+```rust
+const STATE_VERSION: u32 = 2;
+
+fn migrate(previous: u32, state: Value) -> Result<Value> {
+    match previous {
+        0 => Ok(json!({"stats": {"total": 0}})),
+        1 => {
+            let n = state["calls"].as_u64().ok_or("bad v1 count")?;
+            Ok(json!({"stats": {"total": n}}))
+        }
+        2 => Ok(state),
+        _ => Err("unsupported state version".into()),
+    }
+}
+```
+
+宿主串行处理单个实例的调用。文件监听器遇到在途写入会延迟重试。候选迁移或 start 失败时继续提供旧版服务，磁盘包和锁文件仍需更新到修复版或指定旧版。外部副作用不会回滚。快照不跨宿主重启。可以使用 start、call、event、stop、ctx.call、ctx.emit、ctx.cancelled 等接口。禁止在调用后保留上下文、回调、带析构器的线程局部变量或仍在运行的线程。普通 unwind 型 panic 转成调用错误，abort 和非法内存访问可能终止宿主。依赖外部动态库的 crate 需要在目标环境单独满足依赖。
+
+## 进程插件示例
+
+将 rust-demo-sources.zip 解压到 SDK 旁的 demo 目录。设置路径后，以下操作不需要 Rust。
+
+```powershell
+$r = (Resolve-Path .\rutis.ps1).Path
+$env:RUTIS_REGISTRY = (Resolve-Path ..\demo\registry).Path
+& $r -C ..\demo\shop install --frozen
+& $r -C ..\demo\shop verify
+& $r -C ..\demo\shop test
+& $r -C ..\demo\shop invoke welcome.read
+& $r -C ..\demo\shop dev --stdio
+```
+
+单次调用输出 `18`。开发会话中逐行发送请求。
+
+```json
+{"op":"call","target":"textkit.pid"}
+{"op":"call","target":"welcome.read"}
+{"op":"call","target":"textkit.calls"}
+```
+
+welcome.py 调用 C++ 的 metrics，后者调用 Rust textkit。输入有三个用户可见字符。演示的 1.2.0 版特意把统计值加 1，C++ 再乘 2，Python 加 10，结果为 18。修改 welcome.py 或 metrics/plugin.cpp，保存后等 reloaded，再发请求即可核对 PID 和计数。退出用 `{"op":"shutdown"}`。textkit.read 还会调用 C++ 的 counter。textkit.compatible 使用 semver。textkit 向 C++ audit 发送事件。
+
+## 进程插件的作者构建与发布
+
+只有制作 Rust 产物的机器需要 Cargo、rustc 和本地链接器。SDK 使用 Rust 2021，最低 Rust 1.88，项目自带独立 Cargo 工作区，不加入原 Rust 宿主的依赖树。使用新的目录仓库避免与示例版本重名。
+
+```powershell
+$r = (Resolve-Path .\rutis.ps1).Path
+$env:RUTIS_REGISTRY = Join-Path $PWD "my-registry"
+& $r new words --kind rust
+& $r -C words build
+& $r -C words test
+& $r -C words publish
+```
+
+项目根为 words，模块在 words/words/。在 src/main.rs 实现插件，在 Cargo.toml 增加 crates。默认模板使用 unicode-segmentation。提交源码、sdk、Cargo.toml、Cargo.lock、rutis.package.json、rutis.lock 和 rutis.json。CI 用 `build --locked`。应用内也可以用 `plugin words --lang rust` 加入本地模块，再用 `build words` 只构建该模块。
+
+- 只有显式 build 会调用 Cargo，产生 bin/plugin.exe 或 bin/plugin、清单、许可证说明和源码摘要。宿主监听可执行文件。修改 .rs 后运行 build，失败时保留上次构建。运行 dev 本身不编译 Rust。
+- publish 校验本地模块目录内的输入、产物和平台，生成不可覆盖的目标平台包。发布前请检查第三方许可和系统库要求。SDK 自动收集 Cargo 编译产物对应依赖目录内常见的许可证文件。未自动捆绑外部动态库，不会检查模块目录外的路径依赖或环境变更。
+- 发布新版本时更新 rutis.package.json 的 version，重新 build、test 和 publish。应用运行 update 后，开发宿主尝试切换候选。失败保留旧进程和绑定，磁盘上的包和锁文件仍是新版本。修复后再次更新，或用 add 指定可用的旧版本。Rust 换代会创建新实例，持久状态由插件负责。上游服务换代也可能导致依赖方重建。
+
+## 消费端与部署
+
+```powershell
+& $r new client
+& $r -C client add 'words@^1.0.0'
+& $r -C client invoke words.measure '["abc"]'
+& $r -C client bundle
+```
+
+安装会自动装配服务，解析跨语言依赖。锁文件包含平台、包及程序 SHA-256、Cargo.lock 摘要、协议和 API 版本。安装时不执行包脚本。目录仓库可由 RUTIS_REGISTRY 或 --registry 指定。按目标系统与 CPU 架构分别发布，Linux 还区分 GNU 和 musl。应用部署包只包含 Rust 可执行程序和元数据，不需要源码、Cargo 缓存或仓库。解压后用 `.\run.ps1` 启动。FTLC 宿主内嵌 C++ 编译器。CMake 宿主如有 C++ 源码插件仍需 C++20 编译器。Python 插件需要 Python 3.12+。
+
+## 进程插件 SDK 接口
+
+- 入口为 `serve::<MyPlugin>()`。实现 Plugin 的 define、load、call，以及可选的 event、unload。Definition 的 provide、require、optional、on、schema 同时生成运行时声明和 --rutis-manifest 输出。
+- 每个实例独立持有 Rust 状态。并发请求使用独立线程，使用原子类型或锁保护可变状态，不要持锁跨服务调用。Context 提供 id、has、call、emit、dispatch、cancelled 与 effect。清理按逆序执行。长任务需要主动检查 cancelled。普通 unwind 型 panic 会转为调用错误。
+- 该 SDK 走协议 5、pluginApi 3 的本机回环通道，方法为同步签名，宿主可异步等待响应。支持 JSON 参数和结果，以及 emit、serial、bail、parallel。跨进程对象引用、waterfall 回调、直接 WebSocket 接入和旧 Rust 动态库 ABI 不在此接口内。现有 C++ 节点可托管已部署的插件。
