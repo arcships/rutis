@@ -76,7 +76,7 @@ def run_cases(path,root,host):
         raise Error("no cases, add tests/*.json")
     requests=[dict(op="call",target=c["call"],args=c.get("args",[])) for _,c in cases]
     requests.append({"op":"shutdown"})
-    result=run(root,"run","--stdio",host=host,timeout=90,stdout=subprocess.PIPE,
+    result=run(root,"run","--stdio","--wait-ready",host=host,timeout=90,stdout=subprocess.PIPE,
                input=b"".join(json.dumps(c).encode()+b"\n" for c in requests))
     replies=[json.loads(line[7:]) for line in result.stdout.splitlines() if line.startswith(b"rutis> ")]
     if len(replies)!=len(cases)+2 or not replies[0]["ok"] or not replies[-1]["ok"]:

@@ -267,6 +267,28 @@ Stamps watched(Host& host, const fs::path& file, bool dev) {
     return files;
 }
 
+// load() intentionally returns with slow native plugins still starting.
+// A one-shot invocation only needs its target. Cold validation needs every
+// startup result. Keep the embedding and ordinary dev loops nonblocking.
+void await_startup(Host& host, const std::string& target={}) {
+    auto deadline=std::chrono::steady_clock::now()+10s;
+    for (;;) {
+        auto status=host.status();
+        if (!target.empty() && status.at("services").contains(target)) return;
+        bool pending=false;
+        for (auto& [id,row] : status.at("rows").items()) {
+            auto state=row.at("state").text();
+            if (state=="starting") pending=true;
+            if (target.empty() && state=="failed")
+                throw std::runtime_error(id+": "+row.at("error").text());
+        }
+        if (!pending) return;
+        if (stopping || std::chrono::steady_clock::now()>=deadline)
+            throw std::runtime_error("startup timed out");
+        host.poll(10ms);
+    }
+}
+
 int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio, bool wait_ready,
         const std::function<void()>& watch_native) {
     std::signal(SIGINT, stop);
@@ -291,24 +313,7 @@ int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio, bool
     packages::Participant participant(file);
     host.enable_config_edits(!dev);
     host.load(file);
-    if (wait_ready) {
-        // load() is intentionally nonblocking for slow native plugins.
-        // A cold-start probe needs the terminal result of their startup.
-        auto deadline=std::chrono::steady_clock::now()+10s;
-        for (;;) {
-            bool pending=false;
-            auto rows=host.status().at("rows");
-            for (auto& [id,row] : rows.items()) {
-                auto state=row.at("state").text();
-                if (state=="starting") pending=true;
-                if (state=="failed") throw std::runtime_error(id+": "+row.at("error").text());
-            }
-            if (!pending) break;
-            if (stopping || std::chrono::steady_clock::now()>=deadline)
-                throw std::runtime_error("startup timed out");
-            host.poll(10ms);
-        }
-    }
+    if (wait_ready) await_startup(host);
     if (watch_native) watch_native();
     Json previous = Json::object();
     auto show = [&] {
@@ -443,6 +448,7 @@ int main(int argc, char** argv) {
             fs::path config=args.size()==4 ? args[3] : "rutis.json";
             packages::Participant barrier(config,true);
             host.load(config);
+            await_startup(host,args[1].substr(0,args[1].rfind('.')));
             auto result = invoke(host,args[1],Json::parse(args[2]));
             host.shutdown();
             std::cout << result.dump(2) << '\n';

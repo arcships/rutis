@@ -20,7 +20,8 @@ int rust_invoke(void*,rutis::Module*) __attribute__((import_module("*")));
 #include <bit>
 #else
 #include <dlfcn.h>
-#include <cstdlib>
+#include <stdlib.h>
+#include <unistd.h> // mkdtemp on Darwin
 #endif
 
 namespace rutis::detail {

@@ -31,6 +31,9 @@ def prepare(work, author, user):
     }
 
     fn start(ctx: &NativeContext) -> Result<()> {
+        if std::path::Path::new("slow-start").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
         if ctx.has("missing")? {return Err("unexpected optional service".into());}
         Ok(())
     }
@@ -161,6 +164,15 @@ def live(app,root,author,user):
         release(root,author,True)
         reject_upgrade(app,user,"migration rejected")
         assert "migration rejected" in read("rutis-host: reload rejected")
+        # A fresh CLI may see State::starting after the short initial drain.
+        # It must wait for the restored provider, without rebuilding it.
+        slow=app/"slow-start"
+        slow.touch()
+        try:
+            assert user(app,"invoke","textkit.read")=="1"
+            print("PASS cold invocation waited for delayed restored provider",flush=True)
+        finally:
+            slow.unlink()
         assert call("textkit.snapshot")=={"calls":4} and generation()==gen
         assert call("welcome.read")==16 and call("textkit.calls")==5
         print("PASS candidate discarded after staged write, previous bindings and snapshot retained",flush=True)
