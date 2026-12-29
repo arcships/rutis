@@ -263,6 +263,68 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn module_v1_frame_and_dispatch() {
+        use std::mem::{align_of, offset_of, size_of};
+        assert_eq!((size_of::<Frame>(), align_of::<Frame>()), (40, 8));
+        assert_eq!(
+            [
+                offset_of!(Frame, owner),
+                offset_of!(Frame, dispatch),
+                offset_of!(Frame, phase),
+                offset_of!(Frame, target),
+                offset_of!(Frame, operation),
+            ],
+            [0, 8, 16, 24, 32]
+        );
+        use Op::*;
+        let ops = [
+            Require, Optional, Provide, Schema, Subscribe, Config, State, Save, Previous, Version,
+            Arg, Call, Emit, Reply, Error, Cancelled, Parse, Dump, Has, Id, Api, Count, Next,
+            Failed,
+        ];
+        assert_eq!(
+            ops.map(|op| op as i32),
+            [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 19, 20, 21, 22, 23, 24, 25, 28, 32, 33, 34, 43,
+                44
+            ]
+        );
+        // Exercise the actual entry and callback with an unsupported host API.
+        unsafe extern "C" fn send(
+            owner: *mut c_void,
+            op: i32,
+            a: *const c_char,
+            _: *const c_char,
+            _: i64,
+            _: i64,
+        ) -> i64 {
+            if op == 22 {
+                // SAFETY: the test owns the string and Error supplies a C string.
+                unsafe {
+                    *owner.cast::<String>() = CStr::from_ptr(a).to_string_lossy().into_owned()
+                };
+            }
+            if op == 33 {
+                99
+            } else {
+                0
+            }
+        }
+        let mut error = String::new();
+        let frame = Frame {
+            owner: std::ptr::from_mut(&mut error).cast(),
+            dispatch: send,
+            phase: 0,
+            target: null(),
+            operation: null(),
+        };
+        // SAFETY: the frame and its error sink outlive enter.
+        assert_eq!(unsafe { enter::<Example>(&frame) }, 1);
+        assert_eq!(error, "expected Module API 1");
+    }
+
+    #[test]
     fn manifest_matches_native_profile() {
         let m: Value = serde_json::from_slice(manifest::<Example>().as_bytes()).unwrap();
         assert_eq!(m["moduleApi"], 1);

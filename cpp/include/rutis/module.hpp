@@ -14,7 +14,7 @@ long long module_callback(void*,void*,int,const char*,const char*,long long,long
 struct Module {
     using Word = long long;
     struct Value { Word slot; };
-    enum Phase { Describe, Start, Invoke, Event, Stop, Timer };
+    enum Phase : int { Describe, Start, Invoke, Event, Stop, Timer };
     enum Op {
         Require, Optional, Provide, Schema, Subscribe, Configuration, State,
         Save, Previous, Version, Argument, Number, Text, Integer, String,

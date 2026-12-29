@@ -4,6 +4,7 @@
 #include "paths.hpp"
 #include "local.hpp"
 #include <memory>
+#include <cstddef>
 #include <stdexcept>
 #ifdef __ftl_windows__
 extern "C" {
@@ -26,6 +27,20 @@ int rust_invoke(void*,rutis::Module*) __attribute__((import_module("*")));
 
 namespace rutis::detail {
 namespace {
+// Module API 1 is frozen for the 64-bit plugin targets. The SDK independently
+// checks its repr(C) frame and every operation it sends to this dispatcher.
+using M = Module;
+static_assert(sizeof(M::Word)==8 && sizeof(M::Phase)==4);
+static_assert(sizeof(void*)!=8 || (sizeof(M)==40 && alignof(M)==8 &&
+    offsetof(M,owner)==0 && offsetof(M,dispatch)==8 && offsetof(M,phase)==16 &&
+    offsetof(M,target)==24 && offsetof(M,operation)==32));
+static_assert(M::Describe==0 && M::Start==1 && M::Invoke==2 && M::Event==3 && M::Stop==4);
+static_assert(RUTIS_MODULE_API==1 && M::Require==0 && M::Optional==1 && M::Provide==2 &&
+    M::Schema==3 && M::Subscribe==4 && M::Configuration==5 && M::State==6 && M::Save==7 &&
+    M::Previous==8 && M::Version==9 && M::Argument==10 && M::Request==19 && M::Emit==20 &&
+    M::Reply==21 && M::Error==22 && M::Cancelled==23 && M::Parse==24 && M::Dump==25 &&
+    M::Has==28 && M::Identity==32 && M::Api==33 && M::Count==34 && M::Next==43 && M::Failed==44);
+
 struct RustImage {
     fs::path file;
 #ifdef __ftl_windows__
