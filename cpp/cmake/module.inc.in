@@ -1,0 +1,1 @@
+static constexpr char module_sdk[]=R"sdk(@MODULE_SDK@)sdk";

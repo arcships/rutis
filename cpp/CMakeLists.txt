@@ -1,0 +1,153 @@
+# Source modules run in the host. Other SDKs use protocol sessions.
+cmake_minimum_required(VERSION 3.22)
+project(rutis VERSION 0.26.0 LANGUAGES CXX)
+if(PROJECT_IS_TOP_LEVEL)
+  include(CTest)
+endif()
+include(CMakePackageConfigHelpers)
+set(repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
+# The static libstdc++ in MSYS2 UCRT64 GCC 16.2 lacks the out-of-line
+# std::string move constructor used by -Os. Keep this local to this build.
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "16.2.0")
+  add_compile_options("$<$<CONFIG:MinSizeRel>:-O2>")
+endif()
+add_library(rutis STATIC
+  src/value.cpp src/json.cpp src/module.cpp src/module_engine.cpp src/rust_native.cpp
+  src/core.cpp src/native.cpp src/dependencies.cpp src/config.cpp
+  src/process.cpp src/transport.cpp src/session.cpp src/chunks.cpp src/waits.cpp src/references.cpp
+  src/runtime.cpp src/extension.cpp src/planner.cpp src/loader.cpp src/edits.cpp
+  src/network.cpp src/links.cpp src/remote.cpp src/supervisor.cpp src/bridge.cpp src/events.cpp)
+add_library(rutis::rutis ALIAS rutis)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS include/rutis/module.hpp)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/include/rutis/module.hpp" MODULE_SDK)
+configure_file(cmake/module.inc.in rutis_module_sdk.inc @ONLY)
+target_include_directories(rutis PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(rutis PRIVATE RUTIS_PORTABLE_MODULES RUTIS_CXX="${CMAKE_CXX_COMPILER}")
+target_link_libraries(rutis PRIVATE ${CMAKE_DL_LIBS})
+find_package(OpenSSL 1.1.1 REQUIRED)
+find_package(Threads REQUIRED)
+target_link_libraries(rutis PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+target_compile_features(rutis PUBLIC cxx_std_20)
+target_include_directories(rutis PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:include>")
+if(WIN32)
+  target_link_libraries(rutis PRIVATE ws2_32 bcrypt crypt32)
+  if(MINGW)
+    target_link_options(rutis INTERFACE -static)
+  endif()
+endif()
+if(MSVC)
+  target_compile_options(rutis PRIVATE /W4 /utf-8)
+else()
+  target_compile_options(rutis PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+function(rutis_executable name source)
+  add_executable(${name} ${source})
+  target_link_libraries(${name} PRIVATE rutis)
+  if(MSVC)
+    target_compile_options(${name} PRIVATE /utf-8)
+  endif()
+endfunction()
+rutis_executable(rutis-host src/main.cpp)
+option(RUTIS_EXAMPLES "Build the native embedding example" ${BUILD_TESTING})
+if(RUTIS_EXAMPLES)
+  rutis_executable(rutis-example examples/native/main.cpp)
+  install(TARGETS rutis-example RUNTIME DESTINATION bin)
+  install(DIRECTORY examples DESTINATION . PATTERN "__pycache__" EXCLUDE)
+endif()
+
+install(TARGETS rutis rutis-host EXPORT rutisTargets ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
+install(DIRECTORY include/ DESTINATION include)
+if(EXISTS "${repo}/LICENSE")
+  install(FILES "${repo}/LICENSE" DESTINATION share/rutis)
+endif()
+set(pkg lib/cmake/rutis)
+install(FILES modules.md modules.en.md packages.md packages.en.md rust.md rust.en.md DESTINATION share/rutis)
+install(DIRECTORY tools DESTINATION . FILES_MATCHING PATTERN "*.py" PATTERN "*.ps1" PATTERN "__pycache__" EXCLUDE)
+install(DIRECTORY rust-sdk DESTINATION . PATTERN "target" EXCLUDE)
+install(FILES rutis.ps1 DESTINATION .)
+install(PROGRAMS rutis DESTINATION .)
+if(EXISTS "${repo}/python/rutis/rutis")
+  install(DIRECTORY "${repo}/python/rutis/rutis" DESTINATION python PATTERN "__pycache__" EXCLUDE)
+endif()
+configure_package_config_file(cmake/rutisConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/rutisConfig.cmake"
+  INSTALL_DESTINATION ${pkg})
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/rutisConfigVersion.cmake"
+  COMPATIBILITY SameMinorVersion)
+install(EXPORT rutisTargets NAMESPACE rutis:: DESTINATION ${pkg})
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/rutisConfig.cmake"
+  "${CMAKE_CURRENT_BINARY_DIR}/rutisConfigVersion.cmake" DESTINATION ${pkg})
+
+if(BUILD_TESTING)
+  rutis_executable(rutis-extensions examples/extension/main.cpp)
+  add_test(NAME extensions COMMAND rutis-extensions "${CMAKE_CURRENT_SOURCE_DIR}/examples/extension/rutis.json")
+  rutis_executable(rutis-value tests/value.cpp)
+  add_test(NAME value COMMAND rutis-value)
+  rutis_executable(rutis-tests tests/core.cpp)
+  rutis_executable(rutis-architecture tests/architecture.cpp)
+  add_test(NAME architecture COMMAND rutis-architecture)
+  rutis_executable(rutis-promises tests/promises.cpp)
+  add_test(NAME promises COMMAND rutis-promises)
+  rutis_executable(rutis-async tests/async.cpp)
+  add_test(NAME native-async COMMAND rutis-async "${CMAKE_CURRENT_SOURCE_DIR}/tests/native-async.json")
+  set_tests_properties(native-async PROPERTIES TIMEOUT 20)
+  if(EXISTS "${repo}/specs/config-schema/cases.json")
+    add_test(NAME core COMMAND rutis-tests "${repo}/specs/config-schema/cases.json")
+  else()
+    add_test(NAME core COMMAND rutis-tests)
+  endif()
+  if(RUTIS_EXAMPLES)
+    add_test(NAME native COMMAND rutis-example)
+    set_tests_properties(native PROPERTIES PASS_REGULAR_EXPRESSION "Hej, Ana!")
+  endif()
+  find_package(Python3 3.12 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND AND EXISTS "${repo}/python/rutis/rutis")
+    if(RUTIS_EXAMPLES)
+      add_test(NAME embedding COMMAND rutis-example "${CMAKE_CURRENT_SOURCE_DIR}/examples/native/rutis.json")
+      set_tests_properties(embedding PROPERTIES TIMEOUT 45
+        ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1;RUTIS_PYTHON_PATH=${repo}/python/rutis")
+    endif()
+    rutis_executable(rutis-instances tests/instances.cpp)
+    add_test(NAME instances COMMAND rutis-instances "${CMAKE_CURRENT_BINARY_DIR}/instance tests"
+      "${Python3_EXECUTABLE}" "${repo}/tests/fixtures/persisted")
+    set_tests_properties(instances PROPERTIES TIMEOUT 90
+      ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1;RUTIS_PYTHON_PATH=${repo}/python/rutis")
+    rutis_executable(rutis-versions tests/versions.cpp)
+    add_test(NAME versions COMMAND rutis-versions "${CMAKE_CURRENT_BINARY_DIR}/version tests" "${Python3_EXECUTABLE}")
+    set_tests_properties(versions PROPERTIES TIMEOUT 60
+      ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1;RUTIS_PYTHON_PATH=${repo}/python/rutis")
+    add_test(NAME source-modules COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/modules.py" "$<TARGET_FILE:rutis-host>")
+    set_tests_properties(source-modules PROPERTIES TIMEOUT 180)
+    add_test(NAME module-sdk COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/sdk.py" "$<TARGET_FILE:rutis-host>")
+    add_test(NAME packages COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/packages.py")
+    add_test(NAME plugin-workflow COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/workflow.py" "$<TARGET_FILE:rutis-host>")
+    set_tests_properties(plugin-workflow PROPERTIES TIMEOUT 240)
+    add_test(NAME remote COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/remote.py" "$<TARGET_FILE:rutis-host>")
+    set_tests_properties(remote PROPERTIES TIMEOUT 210)
+    add_test(NAME framework COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/framework.py" "$<TARGET_FILE:rutis-host>")
+    set_tests_properties(framework PROPERTIES TIMEOUT 90)
+    add_test(NAME python-host COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/host.py" "$<TARGET_FILE:rutis-host>")
+    add_test(NAME dev-watch COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/host.py" "$<TARGET_FILE:rutis-host>" watch)
+    if(EXISTS "${repo}/node/rutis-runtime/node_modules/tsx")
+      add_test(NAME multilang COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/host.py" "$<TARGET_FILE:rutis-host>" node)
+      set_tests_properties(multilang PROPERTIES TIMEOUT 60)
+    endif()
+    find_program(GO_BIN go)
+    if(GO_BIN AND EXISTS "${repo}/go/rutis/go.mod")
+      add_test(NAME go-host COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/host.py" "$<TARGET_FILE:rutis-host>" go)
+      set_tests_properties(go-host PROPERTIES TIMEOUT 150)
+    endif()
+    set_tests_properties(python-host dev-watch PROPERTIES TIMEOUT 60)
+  endif()
+endif()

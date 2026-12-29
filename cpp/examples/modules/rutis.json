@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "runtimes": {"cpp": {}, "py": {}},
+  "observability": {"mode":"metrics"},
+  "rows": [
+    {"id":"welcome", "name":"py:welcome"},
+    {"id":"counter", "name":"cpp:counter", "config":{"increment":1}},
+    {"id":"audit", "name":"cpp:audit"}
+  ]
+}

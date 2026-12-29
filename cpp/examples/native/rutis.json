@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "runtimes": { "py": { "project": "../local" } },
+  "rows": [
+    { "id": "welcome", "name": "py:welcome" }
+  ]
+}
