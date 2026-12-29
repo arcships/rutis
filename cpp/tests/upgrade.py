@@ -40,25 +40,30 @@ def interrupt(app,user,phase):
 import os,runpy,sys
 from pathlib import Path
 tool,app,phase = sys.argv[1:]
+# rutis.py resolves -C before staging. Windows runner temp paths can
+# contain short (8.3) names. Compare against the same canonical root.
+root=Path(app).resolve()
 sys.path.insert(0,str(Path(tool).parent))
 from rutis_dev import upgrade
 move=upgrade.move
 def inject(src,dst):
-    if dst==Path(app)/"rutis.lock":
+    if dst==root/"rutis.lock":
         if phase=="ready":
             os._exit(79)
         if phase=="busy":
             raise PermissionError("sharing violation")
     move(src,dst)
-    if phase=="old" and dst==Path(app)/".rutis-upgrade/old/.rutis":
+    if phase=="old" and dst==root/".rutis-upgrade/old/.rutis":
         os._exit(79)
-    if phase=="commit" and dst==Path(app)/"rutis.lock":
+    if phase=="commit" and dst==root/"rutis.lock":
         os._exit(79)
 upgrade.move=inject
 sys.argv=[tool,"-C",app,"update"]
 runpy.run_path(tool,run_name="__main__")
 """
-    proc=subprocess.run([sys.executable,"-B","-c",code,TOOL,app,phase],env=user.env,
+    # Exercise a noncanonical project path even on machines without aliases.
+    alias=app/".."/app.name
+    proc=subprocess.run([sys.executable,"-B","-c",code,TOOL,alias,phase],env=user.env,
                         capture_output=True,encoding="utf8",errors="replace",timeout=90)
     if phase=="busy":
         assert proc.returncode==1 and "sharing violation" in proc.stderr,proc.stderr
