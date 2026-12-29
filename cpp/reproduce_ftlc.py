@@ -177,6 +177,14 @@ def run(work, cache, offline, experiments, log):
             script("Single worker", "preempt/build.py", "--auto", "--test",
                    "--workers", "1", "--spares", "0", timeout=600)
         script("Package and cold invocation", "package_ftlc.py", "--out", SDK, "--demo-out", "demos")
+        # Simulate the other Git checkout convention in the disposable copy.
+        for name in ("LICENSE", "cpp/rust-sdk/LICENSE", "python/rutis/rutis/__init__.py"):
+            file = work / name
+            data = file.read_bytes()
+            file.write_bytes(data.replace(b"\r\n", b"\n") if b"\r\n" in data
+                             else data.replace(b"\n", b"\r\n"))
+        script("Repack with alternate line endings", "package_ftlc.py", "--out", "repacked.zip")
+        check(digest(work / "repacked.zip"), digest(work / SDK), "SDK with alternate line endings")
     finally:
         verify(cc, source)
         report["upstream_after"] = tree_digest(source, source.rglob("*"))

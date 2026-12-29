@@ -67,7 +67,12 @@ def main():
                     entry = ZipInfo(file.relative_to(root).as_posix())
                     entry.create_system = 0
                     entry.external_attr = 0x20
-                    archive.writestr(entry, file.read_bytes(), compress_type=ZIP_DEFLATED)
+                    data = file.read_bytes()
+                    if file.name == "LICENSE" or file.suffix in {
+                        ".cpp", ".hpp", ".json", ".lock", ".md", ".ps1", ".py", ".rs", ".toml"
+                    }:
+                        data = data.replace(b"\r\n", b"\n")
+                    archive.writestr(entry, data, compress_type=ZIP_DEFLATED)
         target=Path(tmp)/"installed package"
         with ZipFile(bundle) as archive:
             archive.extractall(target)
