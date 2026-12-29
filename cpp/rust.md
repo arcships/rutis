@@ -52,7 +52,7 @@ fn migrate(previous: u32, state: Value) -> Result<Value> {
 }
 ```
 
-宿主串行处理单个实例的调用。文件监听器遇到在途写入会延迟重试。候选迁移或 start 失败时继续提供旧版服务，磁盘包和锁文件仍需更新到修复版或指定旧版。外部副作用不会回滚。快照不跨宿主重启。可以使用 start、call、event、stop、ctx.call、ctx.emit、ctx.cancelled 等接口。禁止在调用后保留上下文、回调、带析构器的线程局部变量或仍在运行的线程。普通 unwind 型 panic 转成调用错误，abort 和非法内存访问可能终止宿主。依赖外部动态库的 crate 需要在目标环境单独满足依赖。
+宿主串行处理单个实例的调用。文件监听器遇到在途写入会延迟重试。升级已安装的依赖时，候选迁移或 start 失败会保留旧版服务、包树和锁文件。见[升级恢复](packages.md#升级失败与恢复)。外部副作用不会回滚。快照不跨宿主重启。可以使用 start、call、event、stop、ctx.call、ctx.emit、ctx.cancelled 等接口。禁止在调用后保留上下文、回调、带析构器的线程局部变量或仍在运行的线程。普通 unwind 型 panic 转成调用错误，abort 和非法内存访问可能终止宿主。依赖外部动态库的 crate 需要在目标环境单独满足依赖。
 
 ## 进程插件示例
 
@@ -95,7 +95,7 @@ $env:RUTIS_REGISTRY = Join-Path $PWD "my-registry"
 
 - 只有显式 build 会调用 Cargo，产生 bin/plugin.exe 或 bin/plugin、清单、许可证说明和源码摘要。宿主监听可执行文件。修改 .rs 后运行 build，失败时保留上次构建。运行 dev 本身不编译 Rust。
 - publish 校验本地模块目录内的输入、产物和平台，生成不可覆盖的目标平台包。发布前请检查第三方许可和系统库要求。SDK 自动收集 Cargo 编译产物对应依赖目录内常见的许可证文件。未自动捆绑外部动态库，不会检查模块目录外的路径依赖或环境变更。
-- 发布新版本时更新 rutis.package.json 的 version，重新 build、test 和 publish。应用运行 update 后，开发宿主尝试切换候选。失败保留旧进程和绑定，磁盘上的包和锁文件仍是新版本。修复后再次更新，或用 add 指定可用的旧版本。Rust 换代会创建新实例，持久状态由插件负责。上游服务换代也可能导致依赖方重建。
+- 发布新版本时更新 rutis.package.json 的 version，重新 build、test 和 publish。应用运行 update 后先在临时副本启动候选，再等待运行中宿主接受。失败保留旧进程、绑定、包和锁文件。发布修复版后再次更新。Rust 换代会创建新实例，持久状态由插件负责。上游服务换代也可能导致依赖方重建。
 
 ## 消费端与部署
 

@@ -221,6 +221,47 @@ def session(p):
     return lines,read,request,call,generation
 
 
+def installed(app):
+    return {str(p.relative_to(app)):sha(p) for p in [
+        app/"rutis.lock",app/"rutis.package.json",app/"rutis.json",
+        *(app/".rutis").rglob("*")] if p.is_file()}
+
+
+def reject_upgrade(app, user, reason):
+    before=installed(app)
+    note=app/"user-note.txt"
+    note.write_bytes(b"keep")
+    result=subprocess.run(user.args(app,"update"),env=user.env,encoding="utf8",
+                          errors="replace",capture_output=True,timeout=120)
+    error=result.stderr
+    assert result.returncode==1 and "Traceback" not in error,error
+    for part in ["textkit@1.0.0 -> textkit@1.1.0",reason,"Previous version retained","rutis verify"]:
+        assert part in error,error
+    if reason=="unexpected optional service":
+        assert error.strip()==("rutis: upgrade rejected (textkit@1.0.0 -> textkit@1.1.0): "
+                               "cold startup failed: rutis-host: textkit: RustPluginError: "
+                               "unexpected optional service. Previous version retained. Run rutis verify"),error
+    assert not (app/".rutis-upgrade").exists()
+    assert installed(app)==before and note.read_bytes()==b"keep"
+    # Reboot without access to an old release in the registry. The CLI
+    # must already have recovered the complete tree, including counter.
+    registry=Path(user.env["RUTIS_REGISTRY"])
+    offline=registry.with_name("detached")
+    registry.rename(offline)
+    try:
+        assert user(app,"verify")=="verified rutis.lock"
+        assert user(app,"invoke","welcome.read")=="16"
+        user(app,"bundle")
+        with ZipFile(app/"dist/shop-1.0.0.zip") as z:
+            assert json.loads(z.read("app/rutis.lock"))["packages"]["textkit"]["version"]=="1.0.0"
+            assert not any(".rutis-upgrade" in n or ".rutis-stage-" in n for n in z.namelist())
+    finally:
+        offline.rename(registry)
+    assert "textkit@1.0.0" in user(app,"install","--frozen")
+    assert installed(app)==before and note.read_bytes()==b"keep"
+    print("PASS rejected 1.1.0, unchanged tree, offline restart, bundle and frozen reinstall",flush=True)
+
+
 def live(app, rust, author, user):
     p=subprocess.Popen(user.args(app,"dev","--stdio"),env=user.env,stdin=subprocess.PIPE,
                        stdout=subprocess.PIPE,stderr=subprocess.STDOUT,encoding="utf-8",errors="backslashreplace")
@@ -270,8 +311,7 @@ def live(app, rust, author, user):
         change(rust/"rutis.package.json",'"version": "1.0.0"','"version": "1.1.0"')
         author(rust,"build","--locked")
         author(rust,"publish")
-        assert "textkit@1.1.0" in user(app,"update")
-        assert "unexpected optional service" in read("rutis-host: reload rejected")
+        reject_upgrade(app,user,"unexpected optional service")
         assert call("textkit.pid")==pid and call("welcome.read")==16 and generation()==gen
         shutil.copyfile(rust.parent/"release.rs",main)
         change(main,"text.graphemes(true).count()","text.graphemes(true).count() + 1")
@@ -338,7 +378,7 @@ def deploy(work,app,user,out,image=PROGRAM):
             for name in ("counter","textkit","shop","registry"):
                 for f in sorted((work/name).rglob("*")):
                     rel=f.relative_to(work)
-                    if not f.is_file() or set(rel.parts)&{".rutis","dist","target","bin","__pycache__"}:
+                    if not f.is_file() or set(rel.parts)&{".rutis",".rutis-edit",".rutis-upgrade",".rutis-stage-hosts","dist","target","bin","__pycache__"}:
                         continue
                     if f.name.startswith(("textkit-1.1.0-", "textkit-1.0.0-")) or f.name in ("waiting","resume"):
                         continue  # test-only releases and scheduling markers

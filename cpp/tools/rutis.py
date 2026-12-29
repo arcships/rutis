@@ -78,7 +78,20 @@ def main():
                     project.remove(item)
             return project.install(root/opts.registry,delivery.SDK,update=name=="update",
                                    frozen=getattr(opts,"frozen",False))
-    project=Project(root)
+    # Recover before reading any of the three project files, even for
+    # read-only commands. Long-running hosts acquire their own lease.
+    with editing(root):
+        project=Project(root)
+        if name not in ("run", "dev", "test"):
+            return execute(project, opts)
+        project.verified()
+    if name=="test":
+        return delivery.tests(root)
+    delivery.run(root,name,*(["--stdio"] if opts.stdio else []))
+
+
+def execute(project, opts):
+    root, name = project.root, opts.action
     if name=="list":
         return project.list()
     if name=="publish":
@@ -94,10 +107,6 @@ def main():
         if not isinstance(json.loads(opts.args),list):
             raise Error("expected an argument array")
         delivery.run(root,"invoke",opts.method,opts.args)
-    elif name=="test":
-        delivery.tests(root)
-    else:
-        delivery.run(root,name,*(["--stdio"] if opts.stdio else []))
 
 
 if __name__=="__main__":

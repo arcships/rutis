@@ -29,6 +29,8 @@
 #include <unistd.h>
 #endif
 
+#include "upgrade.hpp"
+
 #ifdef RUTIS_PROJECT
 extern "C" void rutis_project_start();
 extern "C" void rutis_project_tick();
@@ -104,7 +106,7 @@ void finish(Host& host) {
 const char usage[] =
     "rutis-host (C++ / protocol 5)\n"
     "  rutis-host check [rutis.json] [--strict] [--json]\n"
-    "  rutis-host run [rutis.json] [--watch-config] [--stdio] [--shutdown-timeout seconds]\n"
+    "  rutis-host run [rutis.json] [--watch-config] [--stdio] [--wait-ready] [--shutdown-timeout seconds]\n"
     "  rutis-host dev [dir] [--stdio]\n"
 #ifdef RUTIS_RESIDENT
     "  rutis-host-ftlc dev [dir] --resident [--stdio] (trusted C++ files only)\n"
@@ -265,7 +267,7 @@ Stamps watched(Host& host, const fs::path& file, bool dev) {
     return files;
 }
 
-int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio,
+int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio, bool wait_ready,
         const std::function<void()>& watch_native) {
     std::signal(SIGINT, stop);
     std::signal(SIGTERM, stop);
@@ -286,8 +288,27 @@ int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio,
 #ifdef SIGUSR1
     std::signal(SIGUSR1, [](int) { reloading=1; });
 #endif
+    packages::Participant participant(file);
     host.enable_config_edits(!dev);
     host.load(file);
+    if (wait_ready) {
+        // load() is intentionally nonblocking for slow native plugins.
+        // A cold-start probe needs the terminal result of their startup.
+        auto deadline=std::chrono::steady_clock::now()+10s;
+        for (;;) {
+            bool pending=false;
+            auto rows=host.status().at("rows");
+            for (auto& [id,row] : rows.items()) {
+                auto state=row.at("state").text();
+                if (state=="starting") pending=true;
+                if (state=="failed") throw std::runtime_error(id+": "+row.at("error").text());
+            }
+            if (!pending) break;
+            if (stopping || std::chrono::steady_clock::now()>=deadline)
+                throw std::runtime_error("startup timed out");
+            host.poll(10ms);
+        }
+    }
     if (watch_native) watch_native();
     Json previous = Json::object();
     auto show = [&] {
@@ -311,6 +332,23 @@ int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio,
     auto retry_delay = 100ms;
     Names refresh;
     while (!stopping) {
+        if (participant.offered()) {
+            auto before=watched(host,file,true);
+            participant.participate(host,file,[&] {
+                Names dirty;
+                for (auto& [path,info] : before) {
+                    // The new configuration can prune a transitive row.
+                    // Do not request a refresh for a removed entry.
+                    auto current=stamp(path);
+                    if (current && current!=info.first)
+                        dirty.insert(info.second.begin(),info.second.end());
+                }
+                return dirty;
+            });
+            if (watch) files=watched(host,file,dev);
+            participant.done();
+            continue;
+        }
         if (watch_native) {
             host.poll(0ms);
             watch_native();
@@ -382,7 +420,7 @@ int main(int argc, char** argv) {
         bool dev = mode=="dev";
         Names allowed;
         if (mode=="run" || dev) {
-            allowed = {"--watch-config","--stdio","--shutdown-timeout"};
+            allowed = {"--watch-config","--stdio","--shutdown-timeout","--wait-ready"};
             if (flags.contains("--shutdown-timeout")) set_timeout(timeout);
             else if (auto env=std::getenv("RUTIS_SHUTDOWN_TIMEOUT")) set_timeout(env);
         }
@@ -402,7 +440,9 @@ int main(int argc, char** argv) {
         for (auto& flag : flags) if (!allowed.contains(flag)) throw std::runtime_error("unknown option " + flag);
         Host host(std::move(plugins));
         if (mode=="invoke" && args.size()>=3 && args.size()<=4) {
-            host.load(args.size()==4 ? args[3] : "rutis.json");
+            fs::path config=args.size()==4 ? args[3] : "rutis.json";
+            packages::Participant barrier(config,true);
+            host.load(config);
             auto result = invoke(host,args[1],Json::parse(args[2]));
             host.shutdown();
             std::cout << result.dump(2) << '\n';
@@ -410,9 +450,13 @@ int main(int argc, char** argv) {
         }
         if (args.size()>2) throw std::runtime_error(usage);
         fs::path file = args.size()==2 ? args[1] : (dev ? "." : "rutis.json");
-        if (dev && fs::is_directory(file)) file /= fs::exists(file/"rutis.dev.json") || !fs::exists(file/"rutis.json")
+        if (dev && fs::is_directory(file)) file /= fs::exists(file/"rutis.dev.json") ||
+            (!fs::exists(file/"rutis.json") && !fs::exists(file/".rutis-upgrade"))
             ? "rutis.dev.json" : "rutis.json";
-        if (mode=="check") return check(host,file,flags.contains("--strict"),flags.contains("--json"));
+        if (mode=="check") {
+            packages::Participant barrier(file,true);
+            return check(host,file,flags.contains("--strict"),flags.contains("--json"));
+        }
         std::function<void()> watch_native;
 #ifdef RUTIS_PROJECT
         if (flags.contains("--project")) {
@@ -428,7 +472,7 @@ int main(int argc, char** argv) {
 #endif
         if (mode=="run" || dev) {
             try { return run(host,file,dev || flags.contains("--watch-config"),dev,
-                             flags.contains("--stdio"),watch_native); }
+                             flags.contains("--stdio"),flags.contains("--wait-ready"),watch_native); }
             catch (...) { finish(host); throw; }
         }
         throw std::runtime_error(usage);

@@ -52,7 +52,7 @@ fn migrate(previous: u32, state: Value) -> Result<Value> {
 }
 ```
 
-Calls serialize per instance. The watcher defers and retries a busy generation. Migration or start failure keeps the previous bindings live. Update the package and lock on disk to a fix or pin a known good version. External side effects cannot be rolled back. Snapshots live only for this host session. Hooks and methods include start, call, event, stop, ctx.call, ctx.emit and ctx.cancelled. Never retain contexts, callbacks, thread-local destructors or running threads past a call. Ordinary unwinding panics become errors. Aborts and invalid memory access may kill the host. Supply external shared library dependencies separately on each target.
+Calls serialize per instance. The watcher defers and retries a busy generation. For installed dependency upgrades, migration or start failure retains the previous bindings, package tree and lock. See [upgrade recovery](packages.en.md#upgrade-failure-and-recovery). External side effects cannot be rolled back. Snapshots live only for this host session. Hooks and methods include start, call, event, stop, ctx.call, ctx.emit and ctx.cancelled. Never retain contexts, callbacks, thread-local destructors or running threads past a call. Ordinary unwinding panics become errors. Aborts and invalid memory access may kill the host. Supply external shared library dependencies separately on each target.
 
 ## Process plugin demo
 
@@ -95,7 +95,7 @@ The project is words, with its module under words/words/. Implement the plugin i
 
 - Explicit build invokes Cargo, producing bin/plugin.exe or bin/plugin, a manifest, notices and a source digest. The host watches the executable. Run build after editing Rust. A failed build leaves the previous executable available. Dev never compiles Rust.
 - Publish checks module-local inputs, artifacts and platform, then writes an immutable platform package. Review third-party notices and required system libraries. Common license files from compiled dependencies are collected automatically. External dynamic libraries are not bundled. Changes to environment or path dependencies outside the module directory are not tracked.
-- Change version in rutis.package.json for a new release, then build, test and publish. Update installs it in the app. If startup fails, the live host retains the old process and bindings. Disk and lock still reflect the newer install. Update again after correction or add the previous version explicitly. Rust replacement starts fresh instances. Plugins own persistent storage. Replacing an upstream service can also recreate its dependents.
+- Change version in rutis.package.json for a new release, then build, test and publish. Update tests startup in a temporary copy and waits for running hosts to accept it. On rejection the old process, bindings, package tree and lock remain in use. Update again once a fix is published. Rust replacement starts fresh instances. Plugins own persistent storage. Replacing an upstream service can also recreate its dependents.
 
 ## Consume and deploy
 

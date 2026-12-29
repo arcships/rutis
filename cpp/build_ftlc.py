@@ -112,6 +112,7 @@ def main():
         run("module-sdk",sys.executable,"-B",HERE/"tests/sdk.py",host)
         run("packages",sys.executable,"-B",HERE/"tests/packages.py")
         run("plugin-workflow",sys.executable,"-B",HERE/"tests/workflow.py",host)
+        run("package-upgrade",sys.executable,"-B",HERE/"tests/upgrade.py",host)
     run("remote", sys.executable, "-B", HERE / "tests/remote.py", host)
     run("framework", sys.executable, "-B", HERE / "tests/framework.py", host)
     for name, mode, enabled in [

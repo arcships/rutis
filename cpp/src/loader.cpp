@@ -119,6 +119,9 @@ void Host::enable_config_edits(bool enabled) { impl_->project_state.editing=enab
 void Host::load(const fs::path& file, const Names& refresh) {
     impl_->update(full_path(file),refresh,read(file,impl_->registry),false);
 }
+void Host::load_transactional(const fs::path& file, const Names& refresh, Cleanup before_commit) {
+    impl_->update(full_path(file),refresh,read(file,impl_->registry),false,before_commit);
+}
 void Host::poll(Millis timeout) {
     if (impl_->wire_state.sessions.empty() && impl_->project_state.current.ports.empty() && impl_->nodes.dialing.empty() &&
         impl_->nodes.accepting.empty() && impl_->nodes.links.empty()) {

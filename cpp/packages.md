@@ -82,6 +82,15 @@ void plugin(rutis::Module& ctx) {
 - `add 'audit@~1.0.0'` 支持稳定三段版本、精确值、*、~、^。每个包选择一个同时满足直接和间接要求的版本，冲突时回溯。install 优先保留已有锁定版本，install --frozen 禁止更改锁与配置，update 重新解析。还原需要提供对应目录仓库或路径源。list 显示依赖，verify 对比已安装文件，remove 按依赖图清掉无用包。
 - 发布新版本时修改 rutis.package.json 的 version 后 publish。开发宿主会监听已安装的模块和正在使用的头文件。配置、锁和安装树在候选依赖验证完成后才替换。源码编译或配置错误会阻止运行时切换，磁盘上仍保留作者的更改。不要直接编辑 .rutis。
 
+## 升级失败与恢复
+
+在已有应用中执行 `rutis update`，或用 `add`、`install` 替换已锁定的依赖时，使用配套版本的 SDK 和宿主。升级会在临时项目中**实际执行可信插件的启动逻辑**，包括 C++、Python 和两种 Rust 插件。只复制可打包的项目源文件和依赖。探测需要的资源若只在原目录可用，或者监听端口已占用，升级可能被拒绝。安装器不执行包安装脚本，消费预编译的 Rust 包不调用 Cargo。
+
+- 没有运行中的宿主时，启动验证通过后才能提交。有多个使用同一 `rutis.json` 的本机 `rutis-host run` 或 `dev` 时，所有宿主都要接纳候选。项目内使用 `rutis.dev.json` 的开发宿主也参与。切换时请求可能短暂等待。每个宿主分别迁移自己的状态。
+- 任一宿主拒绝或提交前写入失败，命令返回非零，恢复原有绑定、依赖树、配置、清单和锁文件。项目里的用户文件不会被安装器替换。无需联网或重新下载旧包。直接编辑本地源码的内容仍由作者保留。
+- 安装器中断时，以 `rutis.lock` 的原子替换为界。替换前恢复旧版，替换后继续使用新版。下一条 SDK 命令在读取项目之前完成恢复。看到 `Recovery pending` 时先解除文件占用，再执行 `rutis verify`，成功会输出 `verified rutis.lock`。保留 `.rutis-upgrade`，不要手动删除备份、锁或 `.rutis-stage-hosts`。
+- 该约定覆盖单机文件系统上的进程中断。旧宿主、自定义嵌入进程和其他机器不参与投票。嵌入方可以通过 `Host::load_transactional` 在提交前抛出异常否决候选。重启保留包版本，内存快照仍只属于当前会话。插件造成的外部写入、进程崩溃及断电损坏不在恢复范围内。
+
 ## 宿主扩展
 
 安装 CMake 开发库后，使用 `find_package(rutis CONFIG REQUIRED)` 和 `rutis::rutis`。在 `<rutis/extension.hpp>` 中，Extension 组合版本、运行时适配器、原生服务插件、事件监听器和本地服务。使用 `HostBuilder{}.add(extension).build()` 创建宿主。executor 方法可注入执行器，inspect 返回已启用的扩展。API 主版本不匹配、重复名字和重复运行时前缀会被拒绝。扩展是源码接口，和宿主使用同一套工具链构建，不承诺跨编译器二进制兼容。完整示例见仓库 cpp/examples/extension。

@@ -34,7 +34,7 @@ def python_sdk():
     return None
 
 
-def run(root,*args,host=None,**kwargs):
+def run(root,*args,host=None,check_exit=True,**kwargs):
     env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     if host is None:
         host=executable()
@@ -48,7 +48,7 @@ def run(root,*args,host=None,**kwargs):
     if any(host.parent.glob("libssl-*-x64.dll")):
         env["RUTIS_OPENSSL_DIR"]=str(host.parent)
     result=subprocess.run([host,*args],cwd=root,env=env,**kwargs)
-    if result.returncode:
+    if check_exit and result.returncode:
         raise SystemExit(result.returncode)
     return result
 
@@ -188,7 +188,7 @@ def bundle(project,out):
         elif set(rust.KINDS).intersection(project.meta["plugins"].values()) or any(p["kind"] in rust.KINDS for p in project.pins.values()):
             # A schema check does not run the Rust load hook. Refuse a bundle
             # whose fresh deployment cannot start even without an app suite.
-            started=run(extracted/"app","run","--stdio",host=staged,timeout=60,
+            started=run(extracted/"app","run","--stdio","--wait-ready",host=staged,timeout=60,
                         input=b'{"op":"shutdown"}\n',stdout=subprocess.PIPE)
             replies=[json.loads(line[7:]) for line in started.stdout.splitlines() if line.startswith(b"rutis> ")]
             if len(replies)!=2 or not all(reply["ok"] for reply in replies) or any(

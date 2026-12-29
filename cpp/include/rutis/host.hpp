@@ -37,6 +37,10 @@ public:
     // Opt in to persisting row edits from rutis/loader.
     void enable_config_edits(bool enabled);
     void load(const std::filesystem::path& file, const Names& refresh = {});
+    // Called after validation, while previous generations can still be
+    // restored. Throw to abort. Do not re-enter the host from this callback.
+    void load_transactional(const std::filesystem::path& file, const Names& refresh,
+                            Cleanup before_commit);
     void poll(std::chrono::milliseconds timeout);
     Json call(const std::string& service, const std::string& method,
               const Json& args = Json::array());

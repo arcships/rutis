@@ -238,7 +238,7 @@ struct Host::Impl {
                     const std::string& host, bool refresh,
                     std::map<std::string,std::shared_ptr<Runtime>>& candidates);
     Desired prepare(const fs::path& file, const Names& refresh, const Json& doc);
-    void update(const fs::path& file, const Names& refresh, const Json& doc, bool persist);
+    void update(const fs::path& file, const Names& refresh, const Json& doc, bool persist, const Cleanup& accept = {});
     Json manage(const std::string& method, const Json& args);
     void shutdown();
 };

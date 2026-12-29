@@ -1,5 +1,4 @@
 """Scaffolding and transactional installation. The host reads normal rutis.json rows."""
-from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -9,25 +8,9 @@ from . import rust
 from .packages import (API, MANIFEST, Error, Package, decode, digest, encode, manifest,
                        plain, resolve, tree, valid_name, matches)
 
-LOCK = "rutis.lock"
-CONFIG = "rutis.json"
-MANAGED = ".rutis"
+from .upgrade import CONFIG, LOCK, MANAGED, editing, upgrade, write_payload
+
 MARKER = b"Rutis generated package tree v1\n"
-
-
-@contextmanager
-def editing(root):
-    guard = root/".rutis-edit"
-    try:
-        f = guard.open("x")
-    except FileExistsError:
-        raise Error("project edit in progress, check .rutis-edit")
-    try:
-        with f:
-            f.write(str(os.getpid()))
-        yield
-    finally:
-        guard.unlink(missing_ok=True)
 
 
 def commit(root, changed, installed=None):
@@ -45,16 +28,7 @@ def commit(root, changed, installed=None):
                 for _ in tree(live):
                     pass
             new=stage/MANAGED
-            for name,data in installed.items():
-                p=new/name
-                p.parent.mkdir(parents=True,exist_ok=True)
-                p.write_bytes(data)
-                if rust.binary_file(name):
-                    p.chmod(0o755)
-                prev=live/name
-                if prev.is_file() and prev.read_bytes()==data:
-                    stat=prev.stat()
-                    os.utime(p, ns=(stat.st_atime_ns,stat.st_mtime_ns))
+            write_payload(new, installed, live)
             items.append((new,live))
         for name,data in changed.items():
             p=plain(root/name)
@@ -155,7 +129,7 @@ def create(path, kind, sdk, uses=None, listen=None):
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         root=Path(tmp)/name
         root.mkdir()
-        files={".gitignore":b".rutis/\n.rutis-edit\n.rutis-stage-*/\ndist/\n__pycache__/\n",
+        files={".gitignore":b".rutis/\n.rutis-edit\n.rutis-upgrade/\n.rutis-stage-*/\ndist/\n__pycache__/\n",
                "compile_flags.txt":b"-std=c++20\n-I.rutis/include\n"}
         plugins={}
         if kind=="headers":
@@ -294,7 +268,11 @@ class Project:
                 files[key]=encode(obj)
         if frozen and files:
             raise Error("frozen install would change project configuration")
-        commit(self.root,files,installed)
+        replacing = any(n in self.pins and self.pins[n] != pkg for n,pkg in records.items())
+        if self.meta["kind"] == "app" and replacing:
+            upgrade(self, files, installed, records, MARKER)
+        else:
+            commit(self.root,files,installed)
         self.pins=records
         self.old=doc
         self.list()

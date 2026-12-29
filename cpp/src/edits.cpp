@@ -153,7 +153,7 @@ Json Host::Impl::manage(const std::string& method, const Json& args) {
 }
 
 
-void Host::Impl::update(const fs::path& file, const Names& refresh, const Json& doc, bool persist) {
+void Host::Impl::update(const fs::path& file, const Names& refresh, const Json& doc, bool persist, const Cleanup& accept) {
     if (project_state.changing) throw std::runtime_error("configuration is busy");
     project_state.changing=true;
     struct Reset {
@@ -184,6 +184,12 @@ void Host::Impl::update(const fs::path& file, const Names& refresh, const Json& 
                     if (old!=previous.end() && old->second.state==State::running && d.state==State::waiting)
                         throw std::runtime_error(id + ": reload lost a required service");
                 }
+            }
+            if (accept) {
+                for (auto& [id,d] : core.diagnostics())
+                    if (d.state!=State::running)
+                        throw std::runtime_error(id + ": candidate not running: " + state(d.state));
+                accept();
             }
             if (persist) write_rows(file,project_state.current.document,doc.at("rows"),registry);
         };

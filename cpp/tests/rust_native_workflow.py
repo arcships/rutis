@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from rust_workflow import CPP, change, clients, deploy, install_demo, session, sha
+from rust_workflow import CPP, change, clients, deploy, install_demo, reject_upgrade, session, sha
 
 IMAGE = "plugin" + {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
 
@@ -159,7 +159,7 @@ def live(app,root,author,user):
         print("PASS Python -> C++ -> native Rust 3 -> 6 -> 16, unchanged Rust generation and image",flush=True)
 
         release(root,author,True)
-        assert "textkit@1.1.0" in user(app,"update")
+        reject_upgrade(app,user,"migration rejected")
         assert "migration rejected" in read("rutis-host: reload rejected")
         assert call("textkit.snapshot")=={"calls":4} and generation()==gen
         assert call("welcome.read")==16 and call("textkit.calls")==5

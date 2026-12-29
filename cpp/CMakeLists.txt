@@ -126,7 +126,9 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/packages.py")
     add_test(NAME plugin-workflow COMMAND "${Python3_EXECUTABLE}" -B
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/workflow.py" "$<TARGET_FILE:rutis-host>")
-    set_tests_properties(plugin-workflow PROPERTIES TIMEOUT 240)
+    add_test(NAME package-upgrade COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/upgrade.py" "$<TARGET_FILE:rutis-host>")
+    set_tests_properties(plugin-workflow package-upgrade PROPERTIES TIMEOUT 240)
     add_test(NAME remote COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/remote.py" "$<TARGET_FILE:rutis-host>")
     set_tests_properties(remote PROPERTIES TIMEOUT 210)
