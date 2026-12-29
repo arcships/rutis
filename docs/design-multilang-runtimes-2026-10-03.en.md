@@ -157,6 +157,10 @@ This is the same two-stage release (`Peer` / `PeerRows`) used by the remote desi
 
 ## 9. Row protocol, synchronous waits, and what is not guaranteed
 
+The C++ host runs [cpp source modules](design-cpp-runtime-2026-12-29.en.md) and [rust-native libraries](design-rust-native-2026-12-29.en.md) serially within each instance generation. They use Core cycle checks and have no separate protocol endpoint. Relays and process calls use protocol 5. The host completes asynchronous application requests through poll.
+
+[Rust process plugins](design-rust-plugin-runtime-2026-12-29.en.md) use the local protocol 5 loopback channel. They declare runtime and reentrant-sync, without sync-stack. The reader dispatches work and nested calls propagate the wait path. This interface currently carries JSON data.
+
 The current specification of the session layer (frames, values, references, cancellation, size limits, malformed frames) is the [session protocol](protocol-session.en.md); the current specification of the row protocol (`rows.*`, `hosts.*`, `mount`, `service`, a row ending or failing) is the [row protocol](protocol-rows.en.md). This section covers only what is specific to multiple languages: service delivery across languages, how cross-language synchronous waits are detected, and what the implementation deliberately does not promise.
 
 **Where the row protocol meets multiple languages.** Method shape travels with the service: `HostDispatch::methods()`, and whoever leases it supplies the shape when the service does not (M1 §4.1). Events are not language-specific; see the [events protocol](design-events-protocol-2026-10-18.en.md). A call's local prefix is this side's endpoint id (the runtime's name from the host, such as `node` or `py`), no longer a hard-coded `node:`.
@@ -196,6 +200,12 @@ Progress: every leaf runtime chose reentrancy and declares `reentrant-sync`; the
 #107's concerns—“each language will stay at demo quality” and “one maintainer cannot maintain five runtimes”—are addressed with a small leaf SDK per language, one implementation of the paradigm in rutis, and adding languages one at a time when there is real demand.
 
 ## 11. Phases
+
+On 2026-12-29 the C++ host passed checks for in-process cpp modules, bidirectional Python calls, node hosting, version migration and rollback. See the [source plugin guide](../cpp/modules.en.md).
+
+The same milestone adds [development tools and package management](design-cpp-packages-2026-12-29.en.md). Source packages, directory registries and host extensions reuse the runtime contracts above. The source SDK and extension API each start at major version 1.
+
+Rust authors build with Cargo independently and publish for each target. The C++ host has exercised installation without Rust, calls in both directions, process replacement, in-process reload, versioned state migration and offline deployment. See the [Rust plugin guide](../cpp/rust.en.md).
 
 | Phase | Work | Acceptance |
 | --- | --- | --- |

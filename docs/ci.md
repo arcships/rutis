@@ -20,6 +20,7 @@
 | workflow | 什么时候运行 | 做什么 |
 | --- | --- | --- |
 | `ci.yml` | 每个 PR；每晚由 `nightly.yml` 调用（`all=true`）；发布门里由 `release.yml` 调用（`all=true`）；手动（任何分支，`all` 默认打开） | 测试和检查（下文） |
+| `cpp.yml` | 改动 `cpp/**`、根目录 CMake 配置或该工作流的 PR，以及手动运行 | 在 Linux、macOS 和 Windows 验证实验性 C++ 宿主、SDK 与插件集成。独立于发布门。 |
 | `nightly.yml` | 每天 UTC 19:00，main 有新提交时；手动（`force`：没有新提交也跑） | 调用 `ci.yml`（`all=true`）和 `stress.yml`（普通晚传 `weekly=false`，周一传 `weekly=true`）；每周一（`weekly`）额外跑最新已发布 Cordis 插件检查（`cordis-latest`，只报告）、`fuzz`、三平台 `soak-host`；按改动或周一调用五平台 `install.yml`、`dylib-windows.yml`、`sdk-repro-macos`；`specs` 仅在改了 `specs/**` 时跑；`netem.yml` 暂停；失败时开问题单（下文、§7） |
 | `dylib-windows.yml` | 每晚由 `nightly.yml` 按 dylib 路径或周一调用；发布门里由 `release.yml` 调用（打 `v*` tag 不再单独触发）；手动 | Windows 上的 dylib 测试 |
 | `stress.yml` | 每晚由 `nightly.yml` 调用；手动 | 重复运行内核测试和多进程测试（默认 5 轮）；网络短浸泡（默认 300s）；实例的资源基线（#979）与 CPU 基线（#980）；四个 crate 的 68 个 shuttle 模型（默认 100,000 次迭代）；Linux 宿主浸泡 S8（普通晚 20 分钟；周一与手动扩展到三平台 30 分钟并运行 9 个模糊测试目标各 600s）（下文） |

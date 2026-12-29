@@ -1,0 +1,67 @@
+name: Experimental C++ host
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - CMakeLists.txt
+      - cpp/**
+      - .github/workflows/cpp.yml
+
+concurrency:
+  group: cpp-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cpp:
+    timeout-minutes: 25
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/rutis/go.mod
+          cache-dependency-path: go/rutis/go.sum
+      - run: python -m pip install "websockets>=15,<17"
+      - run: npm ci --prefix node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund
+      - run: cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build target/cpp --config Release --parallel 3
+      - run: ctest --test-dir target/cpp -C Release --output-on-failure --timeout 210
+      - run: cmake --install target/cpp --config Release --prefix target/rutis-cpp
+      - name: Verify installed source plugin host
+        shell: bash
+        run: |
+          export RUTIS_PYTHON_PATH="$(python -c 'from pathlib import Path; print(Path("python/rutis").resolve())')"
+          target/rutis-cpp/bin/rutis-host invoke welcome.read '[]' target/rutis-cpp/examples/modules/rutis.json
+      - name: Exercise installed developer tools
+        run: |
+          python -B target/rutis-cpp/tools/rutis.py new target/cart
+          python -B target/rutis-cpp/tools/rutis.py -C target/cart plugin counter
+          python -B target/rutis-cpp/tools/rutis.py -C target/cart test
+      - name: Test the standalone Rust process SDK
+        run: cargo test --locked --manifest-path cpp/rust-sdk/Cargo.toml --target-dir target/rust-plugin-sdk
+      - name: Build as a Rust author and deploy without a Rust toolchain
+        run: python -B cpp/tests/rust_workflow.py - --tool target/rutis-cpp/tools/rutis.py
+      - name: Reload native Rust in the host and migrate state without Rust tools
+        run: python -B cpp/tests/rust_native_workflow.py - --tool target/rutis-cpp/tools/rutis.py
+      - name: Build and run an independent extension against the installed package
+        run: |
+          cmake -S target/rutis-cpp/examples/extension -B target/extension -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${{ github.workspace }}/target/rutis-cpp"
+          cmake --build target/extension --config Release
+          ctest --test-dir target/extension -C Release --output-on-failure
