@@ -50,8 +50,10 @@ def inject(src,dst):
     if dst==root/"rutis.lock":
         if phase=="ready":
             os._exit(79)
-        if phase=="busy":
+        if phase in ("busy", "restore-busy"):
             raise PermissionError("sharing violation")
+    if phase=="restore-busy" and src==root/".rutis-upgrade/old/.rutis":
+        raise PermissionError("backup still busy")
     move(src,dst)
     if phase=="old" and dst==root/".rutis-upgrade/old/.rutis":
         os._exit(79)
@@ -59,14 +61,38 @@ def inject(src,dst):
         os._exit(79)
 upgrade.move=inject
 sys.argv=[tool,"-C",app,"update"]
-runpy.run_path(tool,run_name="__main__")
+if phase in ("lost", "timeout"):
+    from contextlib import ExitStack
+    # Represent a host that parked before the swap but never votes.
+    # Use the actual OS lease and wait loop, shortening only its deadline.
+    name="ef0123456789abcd"
+    wait=upgrade.wait_for
+    def disrupt(root, goal, timeout=upgrade.TIMEOUT):
+        if goal=="paused":
+            (root/".rutis-upgrade"/"votes"/name/"paused").touch()
+        if goal=="ready":
+            if phase=="lost":
+                stack.close()
+            try:
+                return wait(root,goal,timeout=0)
+            finally:
+                stack.close()
+        return wait(root,goal,timeout)
+    upgrade.wait_for=disrupt
+    with ExitStack() as stack:
+        assert stack.enter_context(upgrade.lease(root/upgrade.HOSTS/name))
+        runpy.run_path(tool,run_name="__main__")
+else:
+    runpy.run_path(tool,run_name="__main__")
 """
     # Exercise a noncanonical project path even on machines without aliases.
     alias=app/".."/app.name
     proc=subprocess.run([sys.executable,"-B","-c",code,TOOL,alias,phase],env=user.env,
                         capture_output=True,encoding="utf8",errors="replace",timeout=90)
-    if phase=="busy":
-        assert proc.returncode==1 and "sharing violation" in proc.stderr,proc.stderr
+    failures={"busy":"sharing violation","restore-busy":"Recovery pending: backup still busy",
+              "lost":"host exited during upgrade","timeout":"host timeout waiting for ready"}
+    if phase in failures:
+        assert proc.returncode==1 and failures[phase] in proc.stderr,proc.stderr
     else:
         assert proc.returncode==79,(phase,proc.stdout,proc.stderr)
 
@@ -128,6 +154,14 @@ def run(root):
             user(app,"update",fail="Previous version retained")
         unchanged()
         print("PASS real Windows lockfile sharing violation",flush=True)
+    for phase in ("lost","timeout"):
+        interrupt(app,user,phase)
+        assert installed(app)==before and not (app/".rutis-upgrade").exists()
+    interrupt(app,user,"restore-busy")
+    saved=app/".rutis-upgrade/old/.rutis"
+    assert (saved/"managed").is_file() and not (app/".rutis").exists()
+    unchanged()
+    print("PASS missing vote, host exit and retry after a blocked restore",flush=True)
     interrupt(app,user,"old")
     result=subprocess.run([HOST,"invoke","reader.read","[]"],cwd=app,
                           env=dict(user.env,RUTIS_PYTHON_PATH=str(CPP.parent/"python/rutis")),
