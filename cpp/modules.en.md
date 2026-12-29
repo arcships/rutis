@@ -4,7 +4,7 @@ For new projects see [development commands, SDK, dependencies and deployment](pa
 
 See [Rust development and deployment](rust.en.md) to consume Rust binaries or publish a plugin with Cargo.
 
-The Windows x64 archive includes the FTLC compiler, host, OpenSSL, C++ module header and Python SDK. The example needs Python 3.12 or later on PATH. Only open trusted projects. Even check compiles and runs declarations. Native code has access to the host process.
+The Windows x64 archive includes the host with embedded FTLC, OpenSSL, a C++ module header and the Python SDK. Source plugins compile inside the host without a separate ftlc.exe. The example needs Python 3.12 or later on PATH. Only open trusted projects. Even check compiles and runs declarations. Native code has access to the host process.
 
 ## What developers see
 

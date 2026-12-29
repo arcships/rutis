@@ -10,6 +10,7 @@ HERE = Path(__file__).resolve().parent
 CPP = HERE.parent
 sys.path.insert(0, str(CPP))
 import build_ftlc
+from ftlc_inputs import private_build
 
 OUT = build_ftlc.DEFAULT / "preempt"
 SOURCE = Path(os.environ.get("FTLC_SOURCE", build_ftlc.DEFAULT / "toolchain/upstream"))
@@ -66,6 +67,12 @@ def patch(src):
 
 
 def compiler(source=SOURCE, out=OUT, force=False, async_mode=False, automatic=False, previous=False):
+    cc = build_ftlc.compiler(os.environ.get("FTLC"))
+    with private_build(cc, source, out):
+        return _compile(cc, source, out, force, async_mode, automatic, previous)
+
+
+def _compile(cc, source, out, force, async_mode, automatic, previous):
     if automatic and not previous:
         import extended_compiler
         out=out/'extended'
@@ -76,9 +83,6 @@ def compiler(source=SOURCE, out=OUT, force=False, async_mode=False, automatic=Fa
     if async_mode:
         import async_compiler
         out = out/'async'
-    cc = build_ftlc.compiler(os.environ.get("FTLC"))
-    if not (source/"src/unity.cpp").is_file():
-        raise SystemExit("Set FTLC_SOURCE to FTLC 0.4.27 sources")
     stage = out/"compiler"
     exe = out/"ftlc-preempt.exe"
     stamp = stage/"signature"

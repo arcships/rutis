@@ -15,6 +15,26 @@ permissions:
   contents: read
 
 jobs:
+  ftlc:
+    name: FTLC clean build and SDK (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build and exercise the host, private compilers and unpacked SDK
+        run: python -B cpp/reproduce_ftlc.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ftlc-verification
+          path: |
+            target/ftlc-repro/build.log
+            target/ftlc-repro/report.json
+            target/ftlc-repro/*.zip.sha256
+
   cpp:
     timeout-minutes: 25
     runs-on: ${{ matrix.os }}

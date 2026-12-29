@@ -4,7 +4,7 @@
 
 安装预编译的 Rust 插件或使用 Cargo 发布插件，见 [Rust 开发与部署](rust.md)。
 
-Windows x64 压缩包包含 FTLC 编译器、宿主、OpenSSL、C++ 模块头文件和 Python SDK。示例需要 PATH 中的 Python 3.12 或更高版本。请在可信项目上使用。检查插件也会编译和执行声明，原生代码可以访问整个宿主。
+Windows x64 压缩包包含内嵌 FTLC 的宿主、OpenSSL、C++ 模块头文件和 Python SDK。源码插件在宿主内编译，无需单独安装 ftlc.exe。示例需要 PATH 中的 Python 3.12 或更高版本。请在可信项目上使用。检查插件也会编译和执行声明，原生代码可以访问整个宿主。
 
 ## 开发者看到什么
 

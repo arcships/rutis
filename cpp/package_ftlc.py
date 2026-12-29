@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 from build_ftlc import HERE, DEFAULT, REPO
 
@@ -30,6 +30,11 @@ def main():
         shutil.copy2(opts.host,binary/"rutis-host.exe")
         shutil.copy2(REPO/"LICENSE",root)
         shutil.copy2(compiler/"LICENSE",root/"FTLC-LICENSE")
+        notice = compiler/"docs/apache-2.0.txt"
+        if not notice.is_file():
+            notice = compiler.parent/"docs/apache-2.0.txt"
+        (root/"docs").mkdir()
+        shutil.copy2(notice, root/"docs/apache-2.0.txt")
         for version in (4,3):
             pair=[opts.openssl/f"lib{name}-{version}-x64.dll" for name in ("ssl","crypto")]
             if all(path.is_file() for path in pair):
@@ -58,7 +63,11 @@ def main():
         with ZipFile(bundle,"w",compression=ZIP_DEFLATED) as archive:
             for file in sorted(root.rglob("*")):
                 if file.is_file():
-                    archive.write(file,file.relative_to(root))
+                    # Keep checkout times, local permissions and time zone out of the SDK.
+                    entry = ZipInfo(file.relative_to(root).as_posix())
+                    entry.create_system = 0
+                    entry.external_attr = 0x20
+                    archive.writestr(entry, file.read_bytes(), compress_type=ZIP_DEFLATED)
         target=Path(tmp)/"installed package"
         with ZipFile(bundle) as archive:
             archive.extractall(target)

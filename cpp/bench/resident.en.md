@@ -47,7 +47,7 @@ The median share of probe time before main was 99.83% and 99.89%. The trace loca
 
 ## Reproduce
 
-The prebuilt bundle includes the toolchain and sources. Otherwise put [FTLC 0.4.27](https://github.com/rysana-os/ftlc/releases/tag/0.4.27) for Windows x64 at `target/ftlc/toolchain/ftlc.exe` and its LF source tree under `target/ftlc/toolchain/upstream`, or set FTLC and FTLC_SOURCE. The source commit is `7e7f8b3c66b0788b1460b643a3eeab1c93bbea28`. Use Git and Python 3.10+. Optional `--python` requires 3.12+ and the repository SDK. The builder patches a private copy and caches the library image by content. Use a new `--out-dir` to measure a cold build.
+The [clean build](../README.en.md#ftlc-development-build) provisions private inputs. The SDK ships the embedded host only. For a manual development build put [FTLC 0.4.27](https://github.com/rysana-os/ftlc/releases/tag/0.4.27) for Windows x64 at `target/ftlc/toolchain/ftlc.exe` and its LF source tree under `target/ftlc/toolchain/upstream`, or set FTLC and FTLC_SOURCE. The source commit is `7e7f8b3c66b0788b1460b643a3eeab1c93bbea28`. Use Git and Python 3.10+. Optional `--python` requires 3.12+ and the repository SDK. The builder patches a private copy and caches the library image by content. Use a new `--out-dir` to measure a cold build.
 ```powershell
 python -B cpp/resident/build.py
 python -B cpp/tests/resident.py --python

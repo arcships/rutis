@@ -109,7 +109,14 @@ def standalone(root, exe):
     print("PASS saving a real source file with no controller")
 
 
-def verify(root, exe):
+def verify(root, exe, report=None):
+    samples = []
+
+    def record(name, line, observed):
+        mode, reason = re.search(r" mode=(\w+) .* reason=(\S+)", line).groups()
+        samples.append(dict(case=name, mode=mode, reason=reason, observed=observed,
+                            counters=fields(line), raw=line))
+
     gate = subprocess.run([exe,"run","--project"],cwd=root,text=True,capture_output=True,timeout=15)
     assert gate.returncode==1 and gate.stderr=="rutis-host: unknown option --project\n", gate
     with Project(root,exe,env=dict(os.environ,RUTIS_FTLC_INDEX="Value::size",RUTIS_FTLC_VERIFY="1")) as host:
@@ -125,9 +132,11 @@ def verify(root, exe):
         def absent():
             return host.request("call",ok=False,target="absent.get",args=list(range(7)))
         assert provider()=="host" and absent()=="service absent is not available"
+        record("initial", host.ready, provider())
         short = '? (name.size()<42 ? "short" : "long") : id'
         single(host,"src/loader.cpp",(LABEL,'?  "host" : id'),count=0)
         single(host,"src/loader.cpp",('?  "host" : id',short))
+        record("function", host.log[-1], provider())
         assert provider()=="short"
         single(host,"src/loader.cpp",("name.size()<42","name.size()<2"))
         assert provider()=="long"
@@ -156,9 +165,12 @@ def verify(root, exe):
         # a new healthy snapshot before serving another incremental request.
         host.changed("src/loader.cpp",("name.size() < 2","name.unknown_rutis_member() < 2"),
                      reject="compile-error")
-        assert " mode=full " in host.log[-1] and provider()=="long"
+        record("invalid-member", host.log[-1], provider())
+        assert samples[-1]["mode"]=="full" and samples[-1]["observed"]=="long"
         host.changed("src/loader.cpp",("name.unknown_rutis_member() < 2","name.size() < 2"),count=0)
+        record("repair", host.log[-1], provider())
         single(host,"src/loader.cpp",("name.size() < 2","name.size() < 42"))
+        record("after-repair", host.log[-1], provider())
         assert provider()=="short"
         single(host,"src/loader.cpp",("name.size() < 42","name.size() < 2"))
         assert provider()=="long"
@@ -167,7 +179,8 @@ def verify(root, exe):
         line = '    Json rows = Json::object(), processes = Json::object(), services=Json::object();'
         guarded = '#ifdef RUTIS_PROJECT\n'+line+'\n#else\n    bad inactive branch;\n#endif'
         host.changed("src/loader.cpp",(line,guarded),count=0)
-        assert " mode=full " in host.log[-1] and provider()=="long"
+        record("preprocessor", host.log[-1], provider())
+        assert samples[-1]["mode"]=="full" and samples[-1]["observed"]=="long"
         single(host,"src/loader.cpp",("name.size() < 2","name.size() < 40"))
         assert provider()=="short"
         single(host,"src/loader.cpp",("name.size() < 40","name.size() < 2"))
@@ -231,11 +244,13 @@ def verify(root, exe):
         before = "bool empty() const { return size()==0; }"
         after = "bool empty() const { return size()<=1; }"
         host.changed("include/rutis/value.hpp",(before,after))
-        assert " mode=full " in host.log[-1]
+        record("public-header", host.log[-1], provider())
+        assert samples[-1]["mode"]=="full" and samples[-1]["counters"]["parsed"]>300
         host.changed("include/rutis/value.hpp",(after,before))
         host.changed("src/loader.cpp",("Json Host::status() const {","Json Host::status()  const {"),
                      ('"long"','"not published"'),reject="rebuild-required declarations")
-        assert provider()=="long"
+        record("declaration", host.log[-1], provider())
+        assert samples[-1]["observed"]=="long"
         host.changed("src/loader.cpp",("Json Host::status()  const {","Json Host::status() const {"),
                      ('"not published"','"long"'),count=0)
         assert provider()=="long"
@@ -243,6 +258,8 @@ def verify(root, exe):
     with Project(root,exe) as host:
         assert host.initial["services"]["rutis/loader"]=="long"
     print("PASS restart reapplies saved edits against embedded baseline")
+    if report:
+        report.write_text(json.dumps(samples, indent=2)+"\n", encoding="utf8")
 
 
 def lifetime(root, exe):
@@ -424,11 +441,12 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--exe",type=Path,default=EXE)
     cli.add_argument("--python",action="store_true")
+    cli.add_argument("--report", type=Path, help="save actual frontend counters and service replies")
     args = cli.parse_args()
     for test in ([standalone,verify,lifetime,escaping,buffers,plugin] if args.python else [standalone,verify,lifetime,escaping,buffers]):
         with tempfile.TemporaryDirectory(prefix="rutis project ") as tmp:
             prepare(Path(tmp))
-            test(Path(tmp),args.exe.resolve())
+            test(Path(tmp),args.exe.resolve(), *([args.report] if test is verify else []))
 
 
 if __name__=="__main__":

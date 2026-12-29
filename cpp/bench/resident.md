@@ -47,7 +47,7 @@ Windows 11 x64，Intel Core Ultra X7 358H，FTLC 0.4.27。每组先单独记录�
 
 ## 复测
 
-预编译包中已包含工具链和源码。自行准备时将 [FTLC 0.4.27](https://github.com/rysana-os/ftlc/releases/tag/0.4.27) Windows x64 编译器放在 `target/ftlc/toolchain/ftlc.exe`，把对应 LF 源码树放在 `target/ftlc/toolchain/upstream`，或设置 FTLC 和 FTLC_SOURCE。源码提交为 `7e7f8b3c66b0788b1460b643a3eeab1c93bbea28`。使用 Git 和 Python 3.10+，可选的 `--python` 需要 3.12+ 和仓库内 SDK。构建脚本只修改临时副本，镜像按内容缓存。测冷构建请指定新的 `--out-dir`。
+[干净构建](../README.md#ftlc-开发构建)自动准备私有工具链。SDK 内的宿主已嵌入编译器。手动开发构建时，将 [FTLC 0.4.27](https://github.com/rysana-os/ftlc/releases/tag/0.4.27) Windows x64 编译器放在 `target/ftlc/toolchain/ftlc.exe`，把对应 LF 源码树放在 `target/ftlc/toolchain/upstream`，或设置 FTLC 和 FTLC_SOURCE。源码提交为 `7e7f8b3c66b0788b1460b643a3eeab1c93bbea28`。使用 Git 和 Python 3.10+，可选的 `--python` 需要 3.12+ 和仓库内 SDK。构建脚本只修改临时副本，镜像按内容缓存。测冷构建请指定新的 `--out-dir`。
 ```powershell
 python -B cpp/resident/build.py
 python -B cpp/tests/resident.py --python

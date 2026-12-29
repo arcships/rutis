@@ -173,7 +173,7 @@ def main():
     exe=out/"rutis-project.exe"
     # Keep the original sources with the executable for first launch after edits.
     sources = [p for d in ("src","include") for p in (CPP/d).rglob("*")
-               if p.suffix in (".cpp",".hpp",".h")] + [HERE/"stub.cpp"]
+               if p.suffix in (".cpp",".hpp",".h",".inc")] + [HERE/"stub.cpp"]
     with (stage/"build/project_sources.inc").open("w", encoding="utf-8", newline="\n") as f:
         for file in sorted(sources):
             name = file.relative_to(CPP.parent).as_posix()

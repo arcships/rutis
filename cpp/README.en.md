@@ -24,6 +24,21 @@ The standard host resolves `cpp:counter`. See the [source guide](modules.en.md),
 
 ### FTLC development build
 
+From the root of a trusted, complete checkout on Windows 11 x64, start with 64-bit Python 3.12+ and Git. The first run needs network access.
+
+```powershell
+python -B cpp/reproduce_ftlc.py
+```
+
+This copies the required sources into a fresh temporary directory, provisions [pinned tools](ftlc.lock.json) and test dependencies and runs the 21 Release host groups, integrity failures, resident edits, project compilation and single-worker scheduling. It extracts the SDK, calls two C++ plugins and one Python plugin, then runs the plugin workflow with the packaged tools. A skip or missing required result fails the run. No prior FTLC, MSYS2, Node, Go, CMake or Rust installation is required.
+
+- Success prints `PASS verified upstream, tests and SDK` and the absolute ZIP path. Find `rutis-cpp-modules-win64.zip`, its `.sha256` sidecar, `build.log` and `report.json` under `target/ftlc-repro/`. The report includes tool versions, step timings, upstream digests before and after, raw frontend counters for the full pass and edits, fallback reasons and service replies. Only the regular host ships. The separate development hosts and scheduler builds are tested in temporary storage.
+- `--host-only` omits the separate compiler experiments. After a successful run, `--offline` rebuilds and retests from the verified downloads and npm cache. Select or transport the cache with `--cache PATH` (default `target/ftlc-repro/cache`). Local network tests still run offline. Each build starts without previous compiler output and leaves the checkout's `node_modules` alone.
+- [FTLC 0.4.27](https://github.com/rysana-os/ftlc/releases/tag/0.4.27) uses commit `7e7f8b3c66b0788b1460b643a3eeab1c93bbea28`. Downloads and cache hits are checked by SHA-256. For the source digest, sort files under `src/` and `LICENSE` by relative path. Hash the sequence of lowercase SHA-256, two spaces, UTF-8 path with forward slashes and LF for each file. Patches apply only to private copies. On `SHA-256 mismatch`, quarantine the named cache entry and fetch it again from a trusted upstream. Keep the lock intact.
+- Redistribute the SDK with the Rutis `LICENSE`, [FTLC MIT notice](https://github.com/rysana-os/ftlc/blob/7e7f8b3c66b0788b1460b643a3eeab1c93bbea28/LICENSE) in `FTLC-LICENSE`, `docs/apache-2.0.txt` and [OpenSSL license](https://openssl-library.org/source/license/) in `OPENSSL-LICENSE`. The host embeds a modified compiler. The standalone compiler, test interpreter, Node and Go toolchains stay outside the SDK.
+
+#### Manual development build
+
 The Windows FTLC build loads OpenSSL on demand for networking. Place a matching pair of `libcrypto-{3,4}-x64.dll` and `libssl-{3,4}-x64.dll` beside the executable or set `$env:RUTIS_OPENSSL_DIR='C:\msys64\ucrt64\bin'` to a trusted absolute directory. The remote Python tests need `websockets>=15`. The WSS test requires `openssl` on PATH.
 
 Run `.\cpp\build_ftlc.ps1` from the repository root. Windows x64 builds require FTLC 0.4.27, matching sources, Python 3.10+ and Git. The script checks `FTLC`, `target/ftlc/toolchain/ftlc.exe` and then PATH. Override with `-Compiler`. Sources default to `target/ftlc/toolchain/upstream` or set `FTLC_SOURCE`. Use `-WithoutModules` for a minimal build supporting prelinked plugins and external runtimes with just the FTLC binary and PowerShell.

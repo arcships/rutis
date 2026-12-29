@@ -13,9 +13,9 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import build_ftlc
+from ftlc_inputs import PATCH, private_build, tree_digest
 
 DEFAULT = build_ftlc.DEFAULT / "resident"
-PATCH = HERE / "ftlc-0.4.27.patch"
 SOURCE = Path(os.environ.get("FTLC_SOURCE", build_ftlc.DEFAULT / "toolchain/upstream"))
 FLAGS = ["-std=c++23", "-O3", "-DFTL_ARCH_X64", "-DFTL_OS_WINDOWS", "-Isrc", "-Ibuild"]
 
@@ -23,14 +23,25 @@ FLAGS = ["-std=c++23", "-O3", "-DFTL_ARCH_X64", "-DFTL_OS_WINDOWS", "-Isrc", "-I
 def prepare(cc, source, out):
     if not (source/"src/unity.cpp").is_file():
         raise SystemExit("Provide --source pointing at a clean FTLC 0.4.27 source tree")
-    digest = hashlib.sha256(PATCH.read_bytes())
+    with private_build(cc, source, out):
+        return _prepare(cc, source, out)
+
+
+def _prepare(cc, source, out):
+    digest = hashlib.sha256(b"stage-v2" + PATCH.read_bytes())
     digest.update(Path(cc).read_bytes())
     for path in sorted((source/"src").rglob("*")):
         if path.is_file():
             digest.update(path.relative_to(source).as_posix().encode())
             digest.update(path.read_bytes())
     stage = out/("embedded-"+digest.hexdigest()[:16])
-    if (stage/"build/libimage_embed.cpp").is_file():
+    def signature(root):
+        return tree_digest(root, [p for name in ("src", "build") for p in (root/name).rglob("*")])
+
+    if stage.exists():
+        stamp = stage/"prepared.sha256"
+        if not stamp.is_file() or stamp.read_text() != signature(stage):
+            raise SystemExit(f"Invalid FTLC stage, use a fresh output directory: {stage}")
         return stage
 
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -49,6 +60,7 @@ def prepare(cc, source, out):
         run(work/"build/mkembed.exe", "src", "build", "x64-windows")
         run(cc, *FLAGS, "src/tools/mkimage.cpp", "-o", "build/mkimage.exe")
         run(work/"build/mkimage.exe", "build/libimage.bin", "build/libimage_embed.cpp")
+        (work/"prepared.sha256").write_text(signature(work), encoding="ascii")
         work.rename(stage)
     return stage
 

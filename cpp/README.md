@@ -24,6 +24,21 @@
 
 ### FTLC 开发构建
 
+在 Windows 11 x64 的完整仓库根目录，用 64 位 Python 3.12+ 和 Git执行一条命令。首次需要联网，只在可信代码上运行。
+
+```powershell
+python -B cpp/reproduce_ftlc.py
+```
+
+命令在新建的临时目录复制所需源码，安装[锁定的工具链](ftlc.lock.json)和测试依赖，运行 Release 宿主 21 组测试、常驻编辑、项目增量编译、单工作线程调度和工具链异常回归。最后解压 SDK，调用两个 C++ 插件和一个 Python 插件，再用包内工具验证插件工作流。缺少必测结果或出现跳过都会失败。无需预装 FTLC、MSYS2、Node、Go、CMake 或 Rust。
+
+- 成功时输出 `PASS verified upstream, tests and SDK` 和 ZIP 的绝对路径。`target/ftlc-repro/` 下有 `rutis-cpp-modules-win64.zip`、同名 `.sha256`、`build.log` 和 `report.json`。报告包含工具版本、各阶段耗时、上游前后摘要、整轮前端分析和各次编辑的原始计数、回退原因及服务返回值。普通宿主和实验宿主分开构建。SDK 仅含普通宿主，另两种开发宿主与调度实验在临时目录验证后清理。
+- `--host-only` 只跳过独立编译器实验。首次成功后，加 `--offline` 使用已校验的下载文件和 npm 缓存，重新构建并测试。用 `--cache 路径` 指定或搬运缓存，默认是 `target/ftlc-repro/cache`。离线模式仍在本机运行网络回归。不会重用编译产物，也不会改动开发目录的 `node_modules`。
+- [FTLC 0.4.27](https://github.com/rysana-os/ftlc/releases/tag/0.4.27) 使用提交 `7e7f8b3c66b0788b1460b643a3eeab1c93bbea28`。下载和缓存命中均校验 SHA-256。源码摘要对 `LICENSE` 和 `src/` 的文件按相对路径排序，逐行写入小写 SHA-256、两个空格、带正斜杠的 UTF-8 路径和 LF，再取 SHA-256。构建只对私有副本应用补丁。看到 `SHA-256 mismatch` 时按错误指明的路径隔离异常缓存，从可信上游重新获取。不要为通过检查直接改锁文件。
+- 分发 SDK 时保留 Rutis 的 `LICENSE`、[FTLC 的 MIT 声明](https://github.com/rysana-os/ftlc/blob/7e7f8b3c66b0788b1460b643a3eeab1c93bbea28/LICENSE) `FTLC-LICENSE`、`docs/apache-2.0.txt` 和 [OpenSSL 许可](https://openssl-library.org/source/license/) `OPENSSL-LICENSE`。宿主嵌入了修改后的编译器。独立编译器、测试用解释器、Node 和 Go 工具链不随 SDK 分发。
+
+#### 手动开发构建
+
 Windows FTLC 版只在使用网络连接时加载 OpenSSL。将配套的 `libcrypto-{3,4}-x64.dll` 和 `libssl-{3,4}-x64.dll` 放在可执行文件旁，或设置 `$env:RUTIS_OPENSSL_DIR='C:\msys64\ucrt64\bin'` 指向可信的绝对目录。运行远端 Python 用例需安装 `websockets>=15`，WSS 用例要求 PATH 中有 `openssl`。
 
 在仓库根目录运行 `.\cpp\build_ftlc.ps1`。Windows x64 需要 FTLC 0.4.27、配套源码、Python 3.10+ 和 Git。脚本读取环境变量 `FTLC`，然后查找 `target/ftlc/toolchain/ftlc.exe` 和 PATH。可用 `-Compiler` 覆盖。源码默认在 `target/ftlc/toolchain/upstream`，可设置 `FTLC_SOURCE`。仅需预链接插件与外部运行时的精简构建可加 `-WithoutModules`，此时只需 FTLC 二进制和 PowerShell。
