@@ -6,6 +6,8 @@ Rutis 用 `rust:名称` 加载预编译的本机程序。C++ 宿主、常规安�
 
 ## 进程内插件和状态迁移
 
+macOS 上，作者的 Cargo 构建使用动态 Rust 标准库，需有匹配的 `libstd-*.dylib` 和 Xcode 命令行工具。包把该库和摘要一起交付，消费端无需 rustup。升级时标准库可以留在进程中，插件镜像必须可释放。[dyld 的加载规则](https://github.com/apple-oss-distributions/dyld/blob/main/common/MachOAnalyzer.cpp#L2677-L2690)会保留带线程局部存储描述符的镜像。旧版单文件包需重新构建。如果插件自身或依赖仍带有这些描述符，构建会提示 `native Rust plugin contains thread-local storage, use rust: instead`。这类插件使用 `rust:`。
+
 用 `rust-native:名称` 运行可信的 Rust 动态库。它与 C++ 插件共享宿主进程、服务图和事务式热更新。需要崩溃隔离时继续使用 `rust:名称`。已安装的包不能通过 update 更改运行模式。
 
 在 Windows SDK 旁将 native-demo-sources.zip 解压到 demo 目录。只使用预编译产物时执行以下命令。此示例需要 Python 3.12+。

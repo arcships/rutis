@@ -173,6 +173,9 @@ void plugin(rutis::Module& ctx) {
     alter("textkit/bin/"+image,b"damaged","Rust binary digest mismatch")
     if kind=="rust-native":
         alter(manifest,json.dumps(dict(json.loads(files[manifest]),moduleApi=99)),"incompatible native Rust manifest")
+        if sys.platform == "darwin":
+            std = json.loads(files[manifest])["rustStd"]
+            alter("textkit/bin/"+std, b"damaged", "Rust standard library digest mismatch")
     report=user(app,"add","textkit@^1.0.0")
     assert "counter@1.0.0 cpp (transitive)" in report and f"textkit@1.0.0 {kind} (direct)" in report
     assert sha(app/".rutis/packages/textkit/bin"/image)==previous

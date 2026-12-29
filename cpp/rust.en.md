@@ -6,6 +6,8 @@ The C++ host resolves `rust:name` to a precompiled native executable. Normal ins
 
 ## In-process Rust and state migration
 
+On macOS, authors need the matching `libstd-*.dylib` and Xcode command line tools. Cargo links the Rust standard library dynamically and the package carries that library and its digest. Consumers need no rustup. The standard library can remain resident while the plugin image must be releasable. [dyld keeps images with thread-local descriptors mapped](https://github.com/apple-oss-distributions/dyld/blob/main/common/MachOAnalyzer.cpp#L2677-L2690). Rebuild old single-file packages. If the plugin or a dependency still defines such storage, builds report `native Rust plugin contains thread-local storage, use rust: instead`. Use `rust:` for those plugins.
+
 Use `rust-native:name` for trusted libraries sharing the C++ process, service graph and reload transaction. Keep `rust:name` for crash isolation. An update cannot switch the kind of an installed package.
 
 Extract native-demo-sources.zip into demo next to the Windows SDK. The prebuilt demo requires Python 3.12+.

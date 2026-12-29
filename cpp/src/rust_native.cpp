@@ -67,6 +67,11 @@ struct RustImage {
         file=dir/path.filename();
         std::error_code ec;
         if (!fs::copy_file(path,file,ec)) throw std::runtime_error("cannot copy native Rust plugin: "+utf8(path));
+#ifdef __APPLE__
+        // Keep the ABI-matched libstd at its original path. Copying its TLS
+        // into every generation prevents dyld from retiring old plugin images.
+        fs::create_directory_symlink(fs::absolute(path.parent_path()),dir/"runtime");
+#endif
         constexpr auto symbol="rutis_native_v1";
 #ifdef __ftl_windows__
         auto s=utf8(file);
@@ -97,6 +102,9 @@ struct RustImage {
 #endif
         if (!file.empty()) {
             std::error_code ec;
+#ifdef __APPLE__
+            fs::remove(file.parent_path()/"runtime",ec); // unlink only the private link
+#endif
             fs::remove(file,ec);
             fs::remove(file.parent_path(),ec);
         }

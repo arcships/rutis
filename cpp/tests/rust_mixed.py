@@ -81,7 +81,7 @@ def wrong_inputs(root, author, user, v1, env):
     # invoke a deliberately invalid machine-level calling convention.
     path = root / "invalid"
     binding = path / "other/bin" / IMAGE
-    binding.parent.mkdir(parents=True)
+    binding.parent.mkdir(parents=True, exist_ok=True)
     (path / "rutis.json").write_text(json.dumps({
         "runtimes": {"rust-native": {}},
         "rows": [{"id": "other", "name": "rust-native:other"}]}))
@@ -229,6 +229,12 @@ def main():
         author, user = clients(root, args)
         app, v1, v2, unsupported = build(root, author, user)
         env = dict(user.env, TEMP=str(stage), TMP=str(stage), TMPDIR=str(stage))
+        if sys.platform == "darwin":
+            # The real v1 image used by the identity probe needs its matching std.
+            lib, = (app/".rutis/packages/meter/bin").glob("libstd-*.dylib")
+            invalid = root/"invalid/other/bin"
+            invalid.mkdir(parents=True)
+            (invalid/lib.name).write_bytes(lib.read_bytes())
         wrong_inputs(root, author, user, v1, env)
         exercise(app, user, stage, env, (v1, v2), unsupported)
         user(app, "verify")

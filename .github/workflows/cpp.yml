@@ -62,8 +62,10 @@ jobs:
       - run: npm ci --prefix node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund
       - run: cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build target/cpp --config Release --parallel 3
-      - run: ctest --test-dir target/cpp -C Release --output-on-failure --timeout 210
       - run: cmake --install target/cpp --config Release --prefix target/rutis-cpp
+      - name: Check mixed Rust modes, ABI rejection and native image retirement
+        run: python -B cpp/tests/rust_mixed.py - --tool target/rutis-cpp/tools/rutis.py
+      - run: ctest --test-dir target/cpp -C Release --output-on-failure --timeout 210
       - name: Verify installed source plugin host
         shell: bash
         run: |
@@ -80,8 +82,6 @@ jobs:
         run: python -B cpp/tests/rust_workflow.py - --tool target/rutis-cpp/tools/rutis.py
       - name: Reload native Rust in the host and migrate state without Rust tools
         run: python -B cpp/tests/rust_native_workflow.py - --tool target/rutis-cpp/tools/rutis.py
-      - name: Check mixed Rust modes, ABI rejection and native image retirement
-        run: python -B cpp/tests/rust_mixed.py - --tool target/rutis-cpp/tools/rutis.py
       - name: Build and run an independent extension against the installed package
         run: |
           cmake -S target/rutis-cpp/examples/extension -B target/extension -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${{ github.workspace }}/target/rutis-cpp"

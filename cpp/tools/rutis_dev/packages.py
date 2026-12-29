@@ -183,6 +183,8 @@ class Package:
             if key in (MANIFEST, "LICENSE", "LICENSE.md"):
                 continue
             if kind in rust.KINDS:
+                if rust.dynamic_std(kind) and key.startswith(name+"/bin/") and rust.std_name(key.removeprefix(name+"/bin/")):
+                    continue
                 if key not in {f"{name}/bin/{k}" for k in (rust.filename(kind),"manifest.json","NOTICES.txt")}:
                     raise Error(f"unexpected Rust package file: {key}")
                 continue
@@ -196,7 +198,10 @@ class Package:
             prefix=name+"/bin/"
             if not all(prefix+k in self.files for k in (rust.filename(kind),"manifest.json","NOTICES.txt")):
                 raise Error(f"incomplete Rust package: {name}")
-            rust.validate(name,decode(self.files[prefix+"manifest.json"]),self.files[prefix+rust.filename(kind)],kind)
+            runtime = {k[len(prefix):]: v for k, v in self.files.items()
+                       if k.startswith(prefix) and rust.std_name(k[len(prefix):])}
+            rust.validate(name, decode(self.files[prefix+"manifest.json"]),
+                          self.files[prefix+rust.filename(kind)], kind, runtime)
         elif kind=="headers":
             if not any(k.startswith("include/") for k in self.files):
                 raise Error(f"missing headers: {name}")
