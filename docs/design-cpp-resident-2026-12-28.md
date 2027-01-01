@@ -2,6 +2,8 @@
 
 [English](design-cpp-resident-2026-12-28.en.md)
 
+> 本文记录历史实验。复跑原命令请先[恢复快照](../cpp/archive/README.md)。现行维护范围见[切换说明](design-cpp-transition-2026-12-31.md)。
+
 实验性实现 · [#1523](https://github.com/arcships/rutis/issues/1523)
 
 ## 现状与决定
@@ -26,7 +28,7 @@ resident: running
 
 ### 插件作者和 agent
 
-将 [transform.cpp](../cpp/resident/example/transform.cpp) 中的 2 改为 3 并保存。初始状态为 0，eval 读取，step 才会把结果写回。无需任何通信客户端。
+将 [transform.cpp](../cpp/archive/original/resident/example/transform.cpp) 中的 2 改为 3 并保存。初始状态为 0，eval 读取，step 才会把结果写回。无需任何通信客户端。
 
 ```cpp
 constexpr int transform(int x, int state) {
@@ -51,7 +53,7 @@ transform.cpp:5:15: error: static assertion failed
 rejected transform.cpp (running #3) compile-error
 ```
 
-也可编辑 [unavailable.cpp](../cpp/resident/example/unavailable.cpp) 中的 `const char* unavailable()` 来改变实际缺失服务诊断的后缀。版本号仅供观察，两处修改共用一个计数。拒绝信息只写入标准错误，行状态不变。以下举例中运行版本为 3。
+也可编辑 [unavailable.cpp](../cpp/archive/original/resident/example/unavailable.cpp) 中的 `const char* unavailable()` 来改变实际缺失服务诊断的后缀。版本号仅供观察，两处修改共用一个计数。拒绝信息只写入标准错误，行状态不变。以下举例中运行版本为 3。
 
 | 诊断原文 | 处理 |
 | --- | --- |
@@ -72,6 +74,6 @@ rejected transform.cpp (running #3) compile-error
 ## 规则与实现
 
 - 开发宿主只监听所选配置文件旁的两个固定文件。启动时允许它们缺席，默认函数返回 x，默认错误消息不变。重启重新读取已保存的源码，运行时状态归零。删除或损坏文件不会卸载已运行的版本。
-- [文件监听](../cpp/resident/watch.cpp)使用 Windows 目录通知，等待短暂的写入间隔，按内容去重，并每秒兜底重查。文件独立换版，不提供跨文件事务。编译过程中又发生修改时，在提交前再次读取并丢弃过时的候选版。
+- [文件监听](../cpp/archive/original/resident/watch.cpp)使用 Windows 目录通知，等待短暂的写入间隔，按内容去重，并每秒兜底重查。文件独立换版，不提供跨文件事务。编译过程中又发生修改时，在提交前再次读取并丢弃过时的候选版。
 - [内嵌 FTLC](../cpp/resident/compiler.cpp) 编译整个变化文件，要求自包含、签名固定。宿主线程串行等待。服务探针核对真实 Host::call 分派，诊断探针验证 absent.get，业务正确性可用普通 C++ 静态断言检查。验证失败后恢复原入口，原生调用会保留正在执行的机器码，替换后等最后一个调用返回才释放旧映射。任意 ABI、对象布局迁移、沙箱及崩溃恢复均无保证。
-- [黑盒测试](../cpp/tests/resident.py)核对独立启动、错误原文、保存与原子替换、状态保持、错误恢复、重启和 Python 消费者。[基准](../cpp/bench/ftlc_iteration.py)覆盖文件写入到收到校验结果。
+- [黑盒测试](../cpp/archive/original/tests/resident.py)核对独立启动、错误原文、保存与原子替换、状态保持、错误恢复、重启和 Python 消费者。[基准](../cpp/archive/original/bench/ftlc_iteration.py)覆盖文件写入到收到校验结果。

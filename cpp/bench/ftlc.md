@@ -2,6 +2,8 @@
 
 [English](ftlc.en.md) · [构建指南](../README.md)
 
+> 本文保留当时的基线。使用这些结果前请核对[当前范围与验收方法](../../docs/design-cpp-transition-2026-12-31.md)。
+
 Windows 11 x64，Intel Core Ultra X7 358H，FTLC 0.4.27 Windows 实验版。每次启动新的编译器进程，使用 `-std=c++23 -j4 --cache=off`，从全部宿主源码生成可执行文件。一次预热后保留 21 轮，每轮依次执行全量和单函数修改。全量与修改列为中位数 / P95，CPU 列为中位数，内存取两种任务共 42 个样本中的最高值。
 
 | 宿主构建 | 全量 ms | 修改一个函数 ms | 编辑后 CPU ms | 最高工作集 MiB | 最高提交 MiB |

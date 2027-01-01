@@ -6,6 +6,8 @@ import com.sun.jna.Pointer
 import com.sun.jna.Structure
 import com.sun.jna.ptr.PointerByReference
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import java.io.File
 import java.nio.ByteBuffer
@@ -308,7 +310,10 @@ class RutisFFI(val native: RutisNativeLibrary) : RutisBackend {
         if (rc != 0) throw takeError(errRef, "rutis_fast_emit($event) failed with status $rc")
     }
 
-    override fun fastServiceRegister(host: Long, service: String, handler: (String, ByteArray) -> ByteArray) {
+    override fun fastServiceRegister(host: Long, service: String, handler: (String, ByteArray) -> ByteArray) =
+        fastServiceRegisterMethods(host, service, emptyList(), handler)
+
+    override fun fastServiceRegisterMethods(host: Long, service: String, methods: List<String>, handler: (String, ByteArray) -> ByteArray) {
         val cb = RutisFastServiceCallback { methodPtr, methodLen, payloadPtr, payloadLen, _, outResult ->
             try {
                 val method = String(readPayload(methodPtr, methodLen), Charsets.UTF_8)
@@ -319,7 +324,8 @@ class RutisFFI(val native: RutisNativeLibrary) : RutisBackend {
             }
         }
         val errRef = PointerByReference()
-        val rc = native.rutis_fast_service_register(host, service, cb, null, errRef)
+        val rc = if (methods.isEmpty()) native.rutis_fast_service_register(host, service, cb, null, errRef)
+        else native.rutis_fast_service_register_methods(host, service, Json.encodeToString(methods), cb, null, errRef)
         if (rc != 0) throw takeError(errRef, "rutis_fast_service_register($service) failed with status $rc")
         serviceCallbacks[host to service] = cb
     }

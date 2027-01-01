@@ -113,5 +113,13 @@ $env:RUTIS_REGISTRY = Join-Path $PWD "my-registry"
 ## 进程插件 SDK 接口
 
 - 入口为 `serve::<MyPlugin>()`。实现 Plugin 的 define、load、call，以及可选的 event、unload。Definition 的 provide、require、optional、on、schema 同时生成运行时声明和 --rutis-manifest 输出。
-- 每个实例独立持有 Rust 状态。并发请求使用独立线程，使用原子类型或锁保护可变状态，不要持锁跨服务调用。Context 提供 id、has、call、emit、dispatch、cancelled 与 effect。清理按逆序执行。长任务需要主动检查 cancelled。普通 unwind 型 panic 会转为调用错误。
-- 该 SDK 走协议 5、pluginApi 3 的本机回环通道，方法为同步签名，宿主可异步等待响应。支持 JSON 参数和结果，以及 emit、serial、bail、parallel。跨进程对象引用、waterfall 回调、直接 WebSocket 接入和旧 Rust 动态库 ABI 不在此接口内。现有 C++ 节点可托管已部署的插件。
+- 每个实例独立持有 Rust 状态。保护可变状态，避免持锁跨服务调用。进程 SDK 使用本机回环通道、协议 5 和插件 API 3。单帧上限 16 MiB，入站活跃调用和出站待答请求各限 128 个。工作线程可以并发执行。长任务用 `Context::cancelled` 检查取消，副作用按逆序清理。展开栈的 panic 会变成错误，abort 会终止进程。
+- 用 `provide_async` 声明异步方法并实现 `call_async`。用 `ctx.wait` 等待可协作取消的 Future。托管计时器用 `timeout` 和 `interval`，避免阻塞计时线程。用 `call_arguments` 和 `event_arguments` 处理 `Argument`、回调和远程引用，及时释放保留的引用。支持 emit、serial、bail、parallel、waterfall。可对照 [rustlab](rust-sdk/examples/rustlab.rs) 和 [Python 互操作测试](tests/rust_profile.py)。
+- SDK 1.1.0 提供[两份能力列表](rust-sdk/src/lib.rs)。用 `Definition::needs` 在发现阶段拒绝不兼容的运行方式。名为 lab 的原生插件声明依赖 callbacks 时得到 `lab: callbacks: unsupported by native Rust ABI 1, publish as a Rust process plugin`。远程运行可将进程插件部署到已有节点。此 SDK 不提供 WebSocket 直连或旧 Rust 动态库 ABI。
+
+| 能力 | 进程插件 | 原生 ABI 1 |
+| --- | --- | --- |
+| 必需及可选依赖、同步调用、事件、waterfall、取消 | 支持 | 支持 |
+| 异步方法、托管计时器、十种带标签值、具名错误、回调与远程对象 | 支持 | 不支持 |
+| 版本替换时由宿主管理的迁移 | 不支持 | 支持显式 JSON 快照 |
+| 崩溃范围 | 独立进程 | 与宿主共享 |

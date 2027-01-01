@@ -28,6 +28,14 @@
       "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip",
       "sha256": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366"
     },
+    "goleak-mod": {
+      "url": "https://proxy.golang.org/go.uber.org/goleak/@v/v1.3.0.mod",
+      "sha256": "3f15dc6354aae8fe42d3cbd130230731d5c6aae6aa651ca6a73f4c646cda8fec"
+    },
+    "goleak-zip": {
+      "url": "https://proxy.golang.org/go.uber.org/goleak/@v/v1.3.0.zip",
+      "sha256": "70edef0ce7d830d992f024e527fd3452069b884f94a27787a718bd68dd620702"
+    },
     "go": {
       "url": "https://dl.google.com/go/go1.27.5.windows-amd64.zip",
       "sha256": "d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847"

@@ -1,3 +1,4 @@
+#include "checked.hpp"
 #include <rutis/core.hpp>
 #include <rutis/config.hpp>
 #include <fstream>
@@ -76,7 +77,7 @@ void lifecycle() {
 }
 int main(int argc, char** argv) {
     try {
-        lifecycle();
+        RUTIS_CHECKED(lifecycle);
         if (argc==2) configs(argv[1]);
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

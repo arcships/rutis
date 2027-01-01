@@ -13,8 +13,10 @@ String origin(u64 file,u64 line,u64 type) {
     return std::to_string(file)+"/"+std::to_string(line)+"/"+std::to_string(type);
 }
 void load_catalog(volatile u64* words) {
-    if (words[0]!=magic || words[1]>=capacity) throw std::runtime_error("missing FTLC project catalog");
-    usize n=2+words[1];
+    if (!words || words[0]!=magic || words[2]>max_words || words[2]<=header ||
+        words[1]>(words[2]-header-1)/8) throw std::runtime_error("missing FTLC project catalog");
+    const usize capacity=words[2];
+    usize n=header+words[1];
     auto take=[&]() -> u64 {
         if (n>=capacity) throw std::runtime_error("invalid FTLC project catalog");
         return words[n++];
@@ -23,7 +25,7 @@ void load_catalog(volatile u64* words) {
     for (usize i=0;i<words[1];++i) {
         Bound item;
         item.slot=i;
-        item.cell=words+2+i;
+        item.cell=words+header+i;
         auto file=take(), line=take(), type=take();
         item.shape=take(); item.address=take();
         for (auto* list:{&item.calls,&item.data}) {
@@ -35,6 +37,7 @@ void load_catalog(volatile u64* words) {
         }
         catalog_rows[origin(file,line,type)].push_back(std::move(item));
     }
+    if (n!=capacity) throw std::runtime_error("trailing FTLC project catalog data");
 }
 
 

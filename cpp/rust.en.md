@@ -113,5 +113,13 @@ Installation wires services and resolves cross-language dependencies. The lock r
 ## Process plugin SDK
 
 - Start with `serve::<MyPlugin>()`. Implement Plugin's define, load, call and optional event and unload. Definition's provide, require, optional, on and schema drive both runtime declarations and --rutis-manifest.
-- Each instance owns Rust state. Incoming requests run on independent threads. Protect mutable state with atomics or locks. Avoid holding locks across calls. Context exposes id, has, call, emit, dispatch, cancelled and effect. Cleanup runs in reverse order. Check cancelled in long operations. Unwinding panics become call errors.
-- The local loopback SDK uses protocol 5 and pluginApi 3, synchronous signatures with optional asynchronous waiting in the host, JSON data, emit, serial, bail and parallel. Object references, waterfall callbacks, direct WebSocket connections and the old Rust dylib ABI are outside this interface. Existing C++ nodes can host deployed plugins.
+- Each instance owns its Rust state. Protect mutable state and avoid holding locks across service calls. The process SDK uses loopback protocol 5 and plugin API 3. The frame limit is 16 MiB. Incoming active calls and outgoing pending requests each have a limit of 128. Worker threads can run concurrently. Use `Context::cancelled` in long operations. Effects clean up in reverse order. An unwinding panic becomes an error. An abort terminates the process.
+- Declare asynchronous methods with `provide_async` and implement `call_async`. Use `ctx.wait` for a future with cooperative cancellation. Use `timeout` and `interval` for managed timers. Avoid blocking the timer worker. Use `call_arguments` and `event_arguments` for `Argument`, callbacks and remote references. Release retained references when done. The SDK supports emit, serial, bail, parallel and waterfall. See [rustlab](rust-sdk/examples/rustlab.rs) and the [Python integration](tests/rust_profile.py).
+- SDK 1.1.0 publishes [two feature lists](rust-sdk/src/lib.rs). Use `Definition::needs` to reject an incompatible profile during discovery. A native plugin named lab asking for callbacks gets `lab: callbacks: unsupported by native Rust ABI 1, publish as a Rust process plugin`. Use an existing node to run a process plugin remotely. Direct WebSocket entry and the legacy Rust dylib ABI are outside this SDK.
+
+| Capability | Process | Native ABI 1 |
+| --- | --- | --- |
+| Required and optional dependencies, synchronous calls, events, waterfall, cancellation | Yes | Yes |
+| Async methods, managed timers, ten tagged values, named errors, callbacks and remote objects | Yes | No |
+| Host-managed migration at a version change | No | Yes, explicit JSON snapshot |
+| Crash boundary | OS process | Shares the host |

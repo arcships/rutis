@@ -1,6 +1,7 @@
 // `listen:` on port 0 (#455): the runtime binds a port the system picks
 // and reports it on stderr as `rutis: listening on <address>`, the line
 // every runtime prints, so a script or test never picks a port for it.
+import { fileURLToPath } from 'node:url'
 import { expect, test } from 'bun:test'
 import { connect } from 'node:net'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -8,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { within } from './support.ts'
 
-const MAIN = new URL('../src/main.ts', import.meta.url).pathname
+const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url))
 
 test('listening on port 0 reports the port it bound', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rutis-bun-listen-'))

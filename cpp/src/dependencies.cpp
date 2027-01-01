@@ -1,5 +1,6 @@
 #include "dependencies.hpp"
 #include <deque>
+#include <algorithm>
 
 namespace rutis::detail {
 void validate_methods(const Json& methods) {
@@ -11,9 +12,6 @@ void validate_methods(const Json& methods) {
 }
 void validate(const Plugin& p) {
     valid(p.id);
-#ifdef RUTIS_FTLC_FIBERS
-    if (p.native_cpu_percent>100) throw std::invalid_argument("invalid native CPU percentage");
-#endif
     if (!p.apply) throw std::invalid_argument("no apply for " + p.id);
     for (auto& [name,label] : p.isolate) { valid(name); valid(label); }
     for (auto& name : p.inject) valid(name);
@@ -64,8 +62,9 @@ std::map<std::string, Diagnosis> analyze(const std::vector<Plugin>& plugins) {
                 continue;
             }
             bool possible = false;
+            auto keys=binding_keys(p,name);
             for (auto* source : dynamic)
-                if (key(*source,name)==k) { possible=true; break; }
+                if (std::find(keys.begin(),keys.end(),publication_key(*source,name))!=keys.end()) { possible=true; break; }
             (possible ? diag.dynamic : diag.missing).insert(name);
         }
     }

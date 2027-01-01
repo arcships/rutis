@@ -48,6 +48,24 @@ def main():
         shutil.copy2(HERE/"include/rutis/module.hpp",root/"include/rutis")
         shutil.copytree(REPO/"python/rutis/rutis",root/"python/rutis",ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
         shutil.copytree(HERE/"rust-sdk",root/"rust-sdk",ignore=shutil.ignore_patterns("target"))
+        sdk=root/"share/rutis/sdk"
+        sdk.mkdir(parents=True)
+        shutil.copy2(REPO/"Package.swift",sdk)
+        for directory in ("node/rutis","node/rutis-runtime","bun/rutis-bun","go/rutis","swift/rutis"):
+            for file in sorted((REPO/directory).rglob("*")):
+                rel=file.relative_to(REPO/directory)
+                if set(rel.parts)&{"node_modules","target",".build",".swiftpm",".git","__pycache__"}: continue
+                if directory.startswith("go/"):
+                    if set(rel.parts)&{"host","fixtures"} or file.name.endswith("_test.go"): continue
+                    if file.suffix!=".go" and file.name not in ("go.mod","go.sum","LICENSE"): continue
+                elif directory.startswith("swift/"):
+                    if file.suffix not in (".swift",".h",".c",".modulemap",".json") and file.name!="LICENSE": continue
+                elif rel.parts[0]!="src" and rel.as_posix() not in ("package.json","package-lock.json","LICENSE"): continue
+                if file.is_file():
+                    dest=sdk/directory/rel
+                    dest.parent.mkdir(parents=True,exist_ok=True)
+                    shutil.copy2(file,dest)
+        shutil.copytree(HERE/"examples/contracts",root/"examples/contracts")
         shutil.copy2(HERE/"rutis.ps1",root)
         shutil.copytree(HERE/"tools",root/"tools",ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
         shutil.copytree(HERE/"examples/modules",root/"example",ignore=shutil.ignore_patterns("__pycache__","release"))
@@ -69,7 +87,8 @@ def main():
                     entry.external_attr = 0x20
                     data = file.read_bytes()
                     if file.name == "LICENSE" or file.suffix in {
-                        ".cpp", ".hpp", ".json", ".lock", ".md", ".ps1", ".py", ".rs", ".toml"
+                        ".cpp", ".hpp", ".json", ".lock", ".md", ".ps1", ".py", ".rs", ".toml",
+                        ".go", ".mod", ".sum", ".mjs", ".ts", ".swift", ".h", ".c", ".modulemap"
                     }:
                         data = data.replace(b"\r\n", b"\n")
                     archive.writestr(entry, data, compress_type=ZIP_DEFLATED)

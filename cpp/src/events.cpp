@@ -19,23 +19,35 @@ Json failure(const std::exception& error) {
     return {{"name","BindingError"},{"message",error.what()}};
 }
 }
-Cleanup EventBus::subscribe(Context ctx,const std::string& name,EventRoute fn,unsigned serial) {
+Cleanup EventBus::subscribe(Context ctx,const std::string& name,EventRoute fn,ListenerOptions options,unsigned serial,unsigned site) {
     if (name.empty() || name.starts_with("internal/") || !fn) throw std::runtime_error("invalid listener");
-    Listener item{nullptr,std::to_string(serial),ctx.id(),name,"sync",ctx.id(),false};
+    Listener item{nullptr,std::to_string(serial),ctx.id(),name,options.async_only?"async":"sync",ctx.id(),options.global};
+    item.prepend=options.prepend;
     item.serial=serial;
+    item.site=site;
     item.enabled=[ctx]{return ctx.active();};
-    item.handler=std::move(fn);
-    listeners.push_back(std::move(item));
+    if (options.sync_only && options.async_only) throw std::invalid_argument("conflicting listener modes");
+    if (options.sync_only) {
+        item.handler=[fn=std::move(fn)](const Json& args,const EventNext& next) -> Json {
+            if (!next) return fn(args,next);
+            return fn(args,[]() -> Json {
+                throw RemoteError({{"name","WaterfallNext"},
+                    {"message","a synchronous listener cannot call next in an asynchronous waterfall"}});
+            });
+        };
+    } else item.handler=std::move(fn);
+    listeners.insert(options.prepend?listeners.begin():listeners.end(),std::move(item));
     return [this,serial]{remove(serial);};
 }
 void EventBus::remove(unsigned id) {
     std::erase_if(listeners,[&](auto& l){return !l.session && l.serial==id;});
 }
-uint64_t Host::on(std::string name, Handler handler, bool prepend, bool global) {
+uint64_t Host::on(std::string name, Handler handler, bool prepend, bool global, SourceSite site) {
     if (!handler || name.empty() || name.starts_with("internal/")) throw std::invalid_argument("invalid host listener");
     auto id=++impl_->serial;
     Listener entry{nullptr,std::to_string(id),"host",name,"sync","host",global,std::move(handler)};
     entry.serial=id;
+    if (impl_->recorder) entry.site=impl_->recorder->site(site);
     entry.prepend=prepend;
     auto& list=impl_->bus.listeners;
     list.insert(prepend ? list.begin() : list.end(),entry);
@@ -45,6 +57,7 @@ void Host::off(uint64_t id) {
     impl_->bus.remove(id);
 }
 Json Host::dispatch(const std::string& name, const std::string& mode, const Json& args) {
+    if (name.starts_with("rutis/")) throw std::runtime_error("reserved event: "+name);
     auto value=impl_->event(nullptr,{{"row","host"},{"mode",mode},{"name",name},{"args",args}});
     impl_->settle();
     impl_->prune(impl_->project_state.current.sessions);
@@ -53,26 +66,78 @@ Json Host::dispatch(const std::string& name, const std::string& mode, const Json
 // Never publish a staged change that might still roll back. Callers drain
 // this queue only after the transaction or the scheduler turn has finished.
 void Host::Impl::publish_rows() {
-    if (bus.changes.empty()) return;
-    auto batch=std::exchange(bus.changes,{});
-    for (auto& item : batch) {
-        try {
-            event(nullptr,{{"row","host"},{"mode","emit"},{"name","rutis/row"},{"args",Json::array({item})}});
-        } catch (const std::exception& e) {
-            std::cerr << "rutis/row: " << e.what() << '\n';
+    if (bus.closing || project_state.staging) return;
+    std::vector<std::pair<std::string,Json>> events;
+    // Only the committed project and live publications can produce notices.
+    // Advance the snapshots before dispatch so a reentrant call cannot replay them.
+    auto& current=project_state.current;
+    for (auto it=bus.runtimes.begin();it!=bus.runtimes.end();) {
+        auto rt=current.processes.find(it->first);
+        if (rt!=current.processes.end() && rt->second->session) {++it;continue;}
+        auto reason=bus.down.contains(it->first) ? bus.down.at(it->first) : "runtime removed";
+        events.emplace_back("rutis/runtime",Json{{"runtime",it->second},{"state","down"},{"reason",reason}});
+        it=bus.runtimes.erase(it);
+    }
+    bus.down.clear();
+    for (auto& [version,rt] : current.processes) if (rt->session && !bus.runtimes.contains(version)) {
+        bus.runtimes[version]=rt->command.endpoint;
+        events.emplace_back("rutis/runtime",Json{{"runtime",rt->command.endpoint},{"state","running"},{"reason",nullptr}});
+    }
+    if (bus.graph_version!=core.publication_epoch()) {
+        auto next=core.publications(true);
+        for (auto it=bus.services.begin();it!=bus.services.end();) {
+            if (next.contains(it->first)) {++it;continue;}
+            auto payload=it->second.second;
+            payload["available"]=false;
+            events.emplace_back("rutis/service",std::move(payload));
+            it=bus.services.erase(it);
         }
+        for (auto& [key,publication] : next) {
+            if (publication.owner==builtin && !registered.contains(key)) continue;
+            auto old=bus.services.find(key);
+            if (old!=bus.services.end() && old->second.first==publication.generation) continue;
+            auto row=publication.owner==builtin ? std::string("host") : publication.owner;
+            Json scope=Json::array();
+            if (auto place=current.placements.find(row);place!=current.placements.end()) {
+                row=place->second.row;
+                scope=place->second.scope;
+            }
+            Json payload={{"name",key.substr(0,key.find('\0'))},{"row",row},{"scope",scope},{"available",true}};
+            bus.services[key]={publication.generation,payload};
+            events.emplace_back("rutis/service",std::move(payload));
+        }
+        bus.graph_version=core.publication_epoch();
+    }
+    auto changes=std::exchange(bus.changes,{});
+    for (auto& [name,item] : events) {
+        try {event(nullptr,{{"row","host"},{"mode","emit"},{"name",name},{"args",Json::array({item})}});}
+        catch (const std::exception& e) {std::cerr<<name<<": "<<e.what()<<'\n';}
+    }
+    // A listener registered by apply may observe its own running state,
+    // never the pending notification that preceded its registration.
+    for (auto& change : changes) {
+        try {event(nullptr,{{"row","host"},{"mode","emit"},{"name","rutis/row"},
+                   {"args",Json::array({change.payload})}},change.registered);}
+        catch (const std::exception& e) {std::cerr<<"rutis/row: "<<e.what()<<'\n';}
     }
 }
-Json Host::Impl::event(Session* session, const Json& request) {
+Json Host::Impl::event(Session* session, const Json& request,unsigned registered) {
     ++wire_state.pumping;
     struct Guard { unsigned& count; ~Guard(){ --count; } } guard{wire_state.pumping};
     auto connection=session && session->remote && !request.contains("row");
     auto row = connection ? session->endpoint : request.at("row").get<std::string>();
     auto name = request.at("name").get<std::string>();
     auto mode = request.at("mode").get<std::string>();
-    if (session && !connection && (!wire_state.live.contains({session,row}) || !wire_state.live.at({session,row}).ctx.active()))
-        throw std::runtime_error("event from unloaded row");
-    if (name.empty() || (session && name.starts_with("rutis/")) || name.starts_with("internal/"))
+    if (bus.closing || wire_state.refs.stopping.load()) throw std::runtime_error("event bus closing");
+    if (session && !connection) {
+        auto found=wire_state.live.find({session,row});
+        if (found==wire_state.live.end() || (!found->second.unloading &&
+            (found->second.ending || !found->second.ctx.active())))
+            throw std::runtime_error("event from unloaded row");
+    }
+    if (session && name.starts_with("rutis/"))
+        throw RemoteError({{"name","ReservedEvent"},{"message","rutis/* events are emitted by rutis only: "+name}});
+    if (name.empty() || name.starts_with("internal/"))
         throw std::runtime_error("reserved event: " + name);
     if (mode != "emit" && mode != "serial" && mode != "bail" && mode != "parallel" && mode != "waterfall")
         throw std::runtime_error("unsupported event mode: " + mode);
@@ -86,25 +151,51 @@ Json Host::Impl::event(Session* session, const Json& request) {
     std::vector<Listener> snapshot;
     Json descriptions = Json::array();
     for (auto& l : bus.listeners) {
-        if (l.name != name || !visible(l)) continue;
+        if (l.serial>registered) continue;
+        if ((l.prefix ? !name.starts_with(l.name) : l.name!=name) || !visible(l)) continue;
         snapshot.push_back(l);
         if (l.global || !request.contains("filter")) continue;
         auto owner=l.session && !l.connection && !nodes.linked(l.session) ? &wire_state.live.at({l.session,l.row}) : nullptr;
         Json descriptor = {{"row",owner ? owner->definition : l.row},{"runtime",nodes.linked(l.session) ? l.runtime : l.session ? l.session->endpoint : "host"},
             {"scope",owner ? owner->scope : Json::array()},{"global",false},{"plugin",l.plugin},{"node",nullptr},
-            {"name",name},{"prefix",""}};
+            {"name",l.name},{"prefix",l.prefix}};
+        if (!l.session) {
+            descriptor["runtime"]=nullptr;
+            auto& plan=project_state.staging?*project_state.staging:project_state.current;
+            if (auto place=plan.placements.find(l.row);place!=plan.placements.end()) {
+                descriptor["row"]=place->second.row;
+                descriptor["scope"]=place->second.scope;
+                descriptor["plugin"]=place->second.plugin;
+                if (auto source=plan.sources.find(l.row);source!=plan.sources.end() && source->second.schema.contains("name"))
+                    descriptor["plugin"]=source->second.schema.at("name");
+            }
+        }
         if (l.connection || nodes.linked(l.session)) descriptor["node"]=l.session->endpoint;
         if (l.session==session) descriptor["listener"]=l.id;
         descriptions.push_back(descriptor);
     }
+    if (recorder && mode=="emit" && !snapshot.empty()) recorder->count(Phase::admission);
     if (!descriptions.empty()) {
-        auto mask = wire_state.refs.call(request.at("filter"),Json::array({descriptions}));
+        Json mask;
+        try {mask=wire_state.refs.call(request.at("filter"),Json::array({descriptions}));}
+        catch (const std::exception& error) {
+            if (mode!="emit") throw;
+            auto source=row;
+            if (auto found=wire_state.live.find({session,row});found!=wire_state.live.end())
+                source=found->second.definition;
+            auto message="filter of "+name+" from row "+source+" failed: "+error.what();
+            std::cerr<<"rutis: "<<message<<'\n';
+            if (session && wire_state.refs.report) wire_state.refs.report(session,row,message);
+            return nullptr;
+        }
         if (!mask.is_array() || mask.size()!=descriptions.size()) throw std::runtime_error("invalid event filter");
         size_t index = 0;
         std::erase_if(snapshot,[&](auto& l){ return !l.global && !mask.at(index++).get<bool>(); });
     }
+    if (recorder && !snapshot.empty()) recorder->count(Phase::selection);
     auto dispatch = std::to_string(++serial);
     auto still_here = [&](auto& l) {
+        if (bus.closing || wire_state.refs.stopping.load()) return false;
         return std::any_of(bus.listeners.begin(),bus.listeners.end(),[&](auto& x){
             return x.serial==l.serial && visible(x);
         });
@@ -120,6 +211,7 @@ Json Host::Impl::event(Session* session, const Json& request) {
                 ? wire_state.refs.call(request.at("terminal"),request.at("args")) : Json(nullptr);
             if (i>=64) throw std::runtime_error("waterfall too deep");
             auto& l=snapshot[i];
+            Measure measured(recorder,Phase::listener,l.session?6:l.site);
             auto call=make_call(l);
             bool called=false;
             auto next=[&,i]() {
@@ -142,25 +234,39 @@ Json Host::Impl::event(Session* session, const Json& request) {
                 ~Expire() { refs.expire(token); }
             } expire{wire_state.refs,token};
             call["next"]=token;
+            if (l.session==session && session->synchronous_caller())
+                return session->own_waterfall(std::move(call));
             return l.session->control("events.call",Json::array({call}));
         };
         return run(0);
     }
-    struct Started { Listener listener; Json reply, error; };
+    struct Started { Listener listener; Json reply, error; Reading reading={}; };
     std::vector<Started> pending;
+    // One start window per broadcast, regardless of how many listeners stall.
+    const auto start_by=Clock::now()+100ms;
     for (auto& l : snapshot) {
         if (!still_here(l)) continue;
         if (mode=="bail" && l.kind=="async")
             throw RemoteError({{"name","AsyncListener"},{"message","async listener of " + name}});
         if (mode=="serial" || mode=="bail") {
+            Measure measured(recorder,Phase::listener,l.session?6:l.site);
             auto result = l.session ? l.session->control("events.call",Json::array({make_call(l)}))
                                     : l.handler(request.at("args"),{});
             if (!result.is_null() && result!=false) return result;
         } else {
             try {
-                if (mode=="emit" && nodes.linked(l.session)) l.session->emit_remote(make_call(l),l.row);
-                else if (l.session) pending.push_back({l,l.session->begin_event(make_call(l)),nullptr});
-                else l.handler(request.at("args"),{});
+                Reading reading;
+                if (l.session && recorder) reading=std::make_shared<Measure>(recorder,Phase::listener,6);
+                if (mode=="emit" && l.session) {
+                    auto source=wire_state.live.find({l.session,l.row});
+                    auto display=source==wire_state.live.end()?l.row:source->second.definition;
+                    l.session->emit_event(make_call(l),l.row,display,start_by,std::move(reading));
+                }
+                else if (l.session) pending.push_back({l,l.session->begin_event(make_call(l)),nullptr,std::move(reading)});
+                else {
+                    Measure measured(recorder,Phase::listener,l.site);
+                    l.handler(request.at("args"),{});
+                }
             } catch (const std::exception& e) { pending.push_back({l,nullptr,failure(e)}); }
             catch (...) { pending.push_back({l,nullptr,{{"name","Error"},{"message","listener threw"}}}); }
         }
@@ -171,11 +277,11 @@ Json Host::Impl::event(Session* session, const Json& request) {
         auto& error=started.error;
         if (error.is_null()) {
             try {
-                if (mode=="emit") l.session->observe_event(l.row,name,started.reply);
-                else l.session->finish_parallel(started.reply);
+                l.session->finish_parallel(started.reply);
             }
             catch (const std::exception& e) { error=failure(e); }
         }
+        if (started.reading) started.reading->end(error.is_null()?Outcome::ok:Outcome::error);
         if (error.is_null()) continue;
         if (mode=="emit") {
             std::cerr << "rutis: listener of " << name << " in row " << l.row

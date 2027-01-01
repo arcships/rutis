@@ -3,6 +3,7 @@
 // that id and declaring `runtime`, takes the host greeting as `main`, and
 // the session runs until the host ends it; without `--id` it does not
 // start. A real runtime process (src/main.ts) on a Unix socket.
+import { fileURLToPath } from 'node:url'
 import { expect, test } from 'bun:test'
 import { createServer } from 'node:net'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -11,7 +12,7 @@ import { join } from 'node:path'
 import { ENDPOINT_PROTOCOL } from '../src/session.ts'
 import { within } from './support.ts'
 
-const MAIN = new URL('../src/main.ts', import.meta.url).pathname
+const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url))
 
 test('a local channel greets as its --id', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rutis-bun-local-endpoint-'))

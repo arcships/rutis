@@ -1,0 +1,341 @@
+{
+  "baseline": "22289a1cac0b9cf113b7bd9dfe6b5204090d5a93",
+  "config": [
+    {
+      "case": "empty",
+      "input": {
+        "format": 1,
+        "rows": []
+      },
+      "rust": 0
+    },
+    {
+      "case": "invalid_rows",
+      "input": {
+        "format": 1,
+        "rows": "oops",
+        "runtimes": {
+          "py": {
+            "python": "<python>"
+          }
+        }
+      },
+      "rust": 1
+    },
+    {
+      "case": "bad_observability",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "observability": {
+          "mode": "sampled",
+          "source_map": "oops"
+        }
+      },
+      "rust": 1
+    },
+    {
+      "case": "unknown_observability",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "observability": {
+          "mode": "metrics",
+          "nonsense": 1
+        }
+      },
+      "rust": 1
+    },
+    {
+      "case": "bad_installed",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "installed": "oops"
+      },
+      "rust": 1
+    },
+    {
+      "case": "bad_python_option",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "runtimes": {
+          "py": {
+            "typo": true
+          }
+        }
+      },
+      "rust": 1
+    },
+    {
+      "case": "bad_go_idle",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "runtimes": {
+          "go": {
+            "binaries": [],
+            "start": "eager",
+            "idle": 2
+          }
+        }
+      },
+      "rust": 1
+    },
+    {
+      "case": "future_format",
+      "input": {
+        "format": 100,
+        "rows": []
+      },
+      "rust": 1
+    },
+    {
+      "case": "reserved_event",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "events": {
+          "rutis/row": {
+            "mode": "parallel"
+          }
+        }
+      },
+      "rust": 1
+    },
+    {
+      "case": "bad_event_policy",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "events": {
+          "new": {
+            "mode": "serial",
+            "on_mismatch": "wrong"
+          }
+        }
+      },
+      "rust": 1
+    },
+    {
+      "case": "duplicate",
+      "input": {
+        "format": 1,
+        "rows": [
+          {
+            "id": "probe",
+            "name": "py:probe"
+          },
+          {
+            "id": "probe",
+            "name": "py:probe"
+          }
+        ],
+        "runtimes": {
+          "py": {
+            "python": "<python>"
+          }
+        }
+      },
+      "rust": 0
+    },
+    {
+      "case": "valid",
+      "input": {
+        "format": 1,
+        "rows": [
+          {
+            "id": "probe",
+            "name": "py:probe"
+          }
+        ],
+        "runtimes": {
+          "py": {
+            "python": "<python>"
+          }
+        }
+      },
+      "rust": 0
+    },
+    {
+      "case": "configured",
+      "input": {
+        "format": 1,
+        "rows": [
+          {
+            "id": "probe",
+            "name": "py:probe",
+            "config": {
+              "n": 17
+            }
+          }
+        ],
+        "runtimes": {
+          "py": {
+            "python": "<python>"
+          }
+        }
+      },
+      "rust": 0
+    },
+    {
+      "case": "go_eager_idle",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "runtimes": {
+          "go": {
+            "binaries": [
+              "fake"
+            ],
+            "start": "eager",
+            "idle": 2
+          }
+        }
+      },
+      "rust": 1
+    },
+    {
+      "case": "array_runtime",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "runtimes": {
+          "go": {
+            "binaries": "fake"
+          }
+        }
+      },
+      "rust": 1
+    },
+    {
+      "case": "bad_listen_addr",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "listen": [
+          {
+            "name": "test",
+            "address": "not-an-address"
+          }
+        ]
+      },
+      "rust": 1
+    },
+    {
+      "case": "valid_event",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "events": {
+          "counter": {
+            "mode": "serial"
+          }
+        }
+      },
+      "rust": 0
+    },
+    {
+      "case": "repeat_name",
+      "input": {
+        "format": 1,
+        "rows": [
+          {
+            "id": "a",
+            "name": "py:probe"
+          },
+          {
+            "id": "b",
+            "name": "py:probe",
+            "disabled": true
+          }
+        ],
+        "runtimes": {
+          "py": {
+            "python": "<python>"
+          }
+        }
+      },
+      "rust": 0
+    },
+    {
+      "case": "unknown_row_key",
+      "input": {
+        "format": 1,
+        "rows": [
+          {
+            "id": "probe",
+            "name": "py:probe",
+            "unknown": true
+          }
+        ],
+        "runtimes": {
+          "py": {
+            "python": "<python>"
+          }
+        }
+      },
+      "rust": 0
+    },
+    {
+      "case": "missing_id",
+      "input": {
+        "format": 1,
+        "rows": [
+          {
+            "name": "py:probe"
+          }
+        ],
+        "runtimes": {
+          "py": {
+            "python": "<python>"
+          }
+        }
+      },
+      "rust": 0
+    },
+    {
+      "case": "no_explicit_runtime",
+      "input": {
+        "format": 1,
+        "rows": [
+          {
+            "id": "probe",
+            "name": "py:probe"
+          }
+        ]
+      },
+      "rust": 0
+    },
+    {
+      "case": "disabled",
+      "input": {
+        "format": 1,
+        "rows": [
+          {
+            "id": "probe",
+            "name": "py:probe",
+            "disabled": true
+          }
+        ],
+        "runtimes": {
+          "py": {
+            "python": "<python>"
+          }
+        }
+      },
+      "rust": 0
+    },
+    {
+      "case": "invalid_id",
+      "input": {
+        "format": 1,
+        "rows": [],
+        "id": "a:b"
+      },
+      "rust": 1
+    }
+  ],
+  "fixture": "from rutis import define_plugin\ndef apply(ctx,config):\n    class Probe:\n        def read(self): return config\n    ctx.provide(\"probe\",Probe())\nplugin=define_plugin(apply,provides={\"probe\":{\"read\":\"sync\"}})\n"
+}

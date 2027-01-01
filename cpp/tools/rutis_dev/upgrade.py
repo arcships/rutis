@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from . import rust
+from . import languages
 from .packages import Error, MANIFEST, plain, sources, tree
 
 LOCK = "rutis.lock"
@@ -92,16 +92,25 @@ def wait_for(root, phase, timeout=TIMEOUT):
             time.sleep(.02)
 
 
-def move(src, dst):
-    # Indexers and Windows child shutdown can briefly hold a file open.
-    for attempt in range(11):
+def move(src, dst, *, create=False):
+    # Windows scanners can briefly hold a new project directory open.
+    # Never turn a failed creation into replacement of a concurrent project.
+    until = time.monotonic() + 2
+    delay = .025
+    while True:
         try:
-            src.replace(dst)
+            if create:
+                if dst.exists() or dst.is_symlink():
+                    raise Error(f"destination already exists: {dst}")
+                src.rename(dst)
+            else:
+                src.replace(dst)
             return
-        except PermissionError:
-            if attempt == 10:
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or time.monotonic() >= until:
                 raise
-            time.sleep(.025)
+            time.sleep(delay)
+            delay = min(delay*2, .2)
 
 
 def restore(root):
@@ -134,11 +143,15 @@ def restore(root):
     return committed
 
 
+class EditBusy(Error):
+    pass
+
+
 @contextmanager
 def editing(root):
     with lease(root/".rutis-edit") as acquired:
         if not acquired:
-            raise Error("project edit in progress, retry after it finishes")
+            raise EditBusy("project edit in progress, retry after it finishes")
         try:
             restore(root)
         except (Error, OSError) as exc:
@@ -151,7 +164,7 @@ def write_payload(root, payload, previous=None):
         p = root/name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
-        if rust.binary_file(name):
+        if languages.is_program(name):
             p.chmod(0o755)
         if previous is not None:
             prev = previous/name
@@ -187,7 +200,7 @@ def versions(before, after):
                      for key in sorted(set(before) | set(after)) if before.get(key) != after.get(key))
 
 
-def upgrade(project, files, installed, records, marker):
+def upgrade(project, files, installed, records, marker, *, verify=True, baseline=None):
     root = project.root
     journal = root/JOURNAL
     report = versions(project.pins, records)
@@ -197,7 +210,10 @@ def upgrade(project, files, installed, records, marker):
         # Verify against the pre-edit lock even for 'add name@new-version'.
         from .packages import digest
         current = plain(root/MANAGED)
-        if digest({p.relative_to(current).as_posix():p.read_bytes() for p in tree(current)}) != project.old["tree"]:
+        def fingerprint():
+            return digest({p.relative_to(current).as_posix():p.read_bytes() for p in tree(current)})
+        expected=baseline or project.old["tree"]
+        if fingerprint()!=expected:
             raise Error("installed files changed, run install --frozen before upgrading")
         with tempfile.TemporaryDirectory(prefix=".rutis-stage-", dir=root) as tmp:
             tx = Path(tmp)/"transaction"
@@ -206,14 +222,14 @@ def upgrade(project, files, installed, records, marker):
             (tx/"votes").mkdir()
             (tx/"v1").touch()
             write_payload(new/MANAGED, installed, current)
-            original = {name:plain(root/name).read_bytes() for name in (CONFIG, MANIFEST, LOCK)}
+            original = project.original
             write_payload(new, {**original, **files})
-            probe(project, new, Path(tmp)/"probe")
+            if verify: probe(project, new, Path(tmp)/"probe")
             for name in hosts(root):
                 (tx/"votes"/name).mkdir()
             move(tx, journal)
         wait_for(root, "paused")
-        if any((root/n).read_bytes() != data for n,data in original.items()):
+        if any((root/n).read_bytes()!=data for n,data in original.items()) or fingerprint()!=expected:
             raise Error("project changed during upgrade")
         for key in PATHS:
             if key == MANAGED or key in files:
@@ -228,9 +244,9 @@ def upgrade(project, files, installed, records, marker):
         try:
             decided = restore(root)
         except (Error, OSError) as recovery:
-            raise Error(f"{report}: {exc}. Recovery pending: {recovery}. Release busy files and run rutis verify") from recovery
+            raise Error(f"RollbackFailed ({report}): {exc}. Recovery pending: {recovery}. Release busy files and run rutis verify") from recovery
         if not decided:
-            raise Error(f"upgrade rejected ({report}): {exc}. Previous version retained. Run rutis verify") from exc
+            raise Error(f"ApplyFailed: upgrade rejected ({report}): {exc}. Previous version retained. Run rutis verify") from exc
     try:
         restore(root)
     except (Error, OSError) as exc:

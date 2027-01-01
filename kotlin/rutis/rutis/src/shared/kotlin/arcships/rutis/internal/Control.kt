@@ -60,7 +60,7 @@ internal object Control {
             // args[4], the row's own `inject`: services its plugin may use
             // too. A Cordis row waits for them in Cordis; rutis gates a leaf
             // row on its plugin's own list.
-            val inject = (args.getOrNull(4) as? List<*>)?.map {
+            val inject = (arg(args, 4) as? List<*>)?.map {
                 it as? String ?: throw IllegalArgumentException("inject: a name is not a string")
             } ?: emptyList()
             val isolate = LinkedHashMap<String, String>()

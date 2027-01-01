@@ -2,7 +2,9 @@
 
 [中文](resident.md) · [Usage and diagnostics](../../docs/design-cpp-resident-2026-12-28.en.md) · [Original build measurements](ftlc.md)
 
-Start from the extracted bundle root. Change `2 * x` to `3 * x` in [transform.cpp](../resident/example/transform.cpp) and save. The host prints `reloaded transform.cpp #3 eval(3)=9 eval(-2)=-6`. The example only needs local files and a trusted development host.
+> Historical experiment. To replay these steps, [restore the snapshot](../archive/README.en.md). See the [current scope](../../docs/design-cpp-transition-2026-12-31.en.md) for the maintained features.
+
+Start from the extracted bundle root. Change `2 * x` to `3 * x` in [transform.cpp](../archive/original/resident/example/transform.cpp) and save. The host prints `reloaded transform.cpp #3 eval(3)=9 eval(-2)=-6`. The example only needs local files and a trusted development host.
 
 ```powershell
 .\target\ftlc\resident\rutis-host-ftlc.exe dev cpp/resident/example --resident
@@ -17,7 +19,7 @@ Windows 11 x64, Intel Core Ultra X7 358H, FTLC 0.4.27. One separately recorded w
 | transform.cpp | 0.235 | 8.662 | 13.639 | 649 / 1000 | 4.08 | 17.56 | 49.21 |
 | unavailable.cpp | 0.231 | 8.506 | 17.730 | 522 / 1000 | 4.03 | 17.42 | 49.21 |
 
-The [driver](ftlc_iteration.py) starts timing at edit generation. It includes writing and closing the file, directory notification, coalescing, source reads, in-memory compilation and linking, installation, dispatch checks, the final file comparison, retiring the previous version and reading the text result. Model inference, process startup and full regression runs are excluded. First iterations took 14.45 ms and 7.92 ms. System load and file access affect tail latency. Both medians fell below 10 ms and both P95s exceeded it.
+The [driver](../archive/original/bench/ftlc_iteration.py) starts timing at edit generation. It includes writing and closing the file, directory notification, coalescing, source reads, in-memory compilation and linking, installation, dispatch checks, the final file comparison, retiring the previous version and reading the text result. Model inference, process startup and full regression runs are excluded. First iterations took 14.45 ms and 7.92 ms. System load and file access affect tail latency. Both medians fell below 10 ms and both P95s exceeded it.
 
 - The service case changes N in `state + x*2 + N` with existing state 7. The test independently checks both real calls every iteration. The diagnostic case changes the suffix, checks `absent.get` and independently reads the last error. The existing management channel seeds state and checks the final status and results. Only file writes deliver code. The standalone test also runs with stdin disconnected.
 - Each batch kept one host. A Windows Job Object counted zero new processes during editing. Row generations and plugin state stayed intact. The host probes check dispatch and diagnostics. Domain expectations belong in assertions or separate tests.

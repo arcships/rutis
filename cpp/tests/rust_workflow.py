@@ -208,7 +208,7 @@ def reject_upgrade(app, user, reason):
     for part in ["textkit@1.0.0 -> textkit@1.1.0",reason,"Previous version retained","rutis verify"]:
         assert part in error,error
     if reason=="unexpected optional service":
-        assert error.strip()==("rutis: upgrade rejected (textkit@1.0.0 -> textkit@1.1.0): "
+        assert error.strip()==("rutis: ApplyFailed: upgrade rejected (textkit@1.0.0 -> textkit@1.1.0): "
                                "cold startup failed: rutis-host: textkit: RustPluginError: "
                                "unexpected optional service. Previous version retained. Run rutis verify"),error
     assert not (app/".rutis-upgrade").exists()

@@ -38,7 +38,7 @@ import arcships.rutis.advanced.PLUGIN_API
  * this runtime handed over comes back to be described (`plugins.read`) and
  * loaded as a row's entry (docs/design-plugin-values-2026-10-25.md §5).
  */
-val FEATURES: List<String> = listOf("rows.v2", "hosts", "leaf", "scopes", "rows.announce", "plugin-values")
+val FEATURES: List<String> = listOf("rows.v2", "hosts", "leaf", "scopes", "rows.announce", "plugin-values", "rows.default-scope")
 
 /** How the service `name` is identified in the scope `label`: the name, or the name, NUL and the label. */
 fun scopedId(name: String, label: String?, scoped: Boolean): String {
@@ -175,7 +175,7 @@ internal class Row(
     var unloading = false
 
     fun id(name: String): String {
-        val label = isolate[name]
+        val label = isolate[name] ?: isolate[""]
         return try {
             scopedId(name, label, label != null)
         } catch (_: IllegalArgumentException) {

@@ -6,7 +6,8 @@
 #include <filesystem>
 #include <stdexcept>
 
-extern "C" volatile unsigned long rutis_project_table[262144]={1};
+// The linker supplies a distinct writable allocation for this project.
+extern "C" volatile unsigned long* volatile rutis_project_table=nullptr;
 
 namespace RutisProject {
 namespace fs=std::filesystem;

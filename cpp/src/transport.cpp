@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 #include <thread>
@@ -26,7 +28,6 @@ namespace rutis {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 namespace {
-constexpr size_t limit = 16 * 1024 * 1024;
 #ifdef _WIN32
 using Socket = SOCKET;
 constexpr Socket invalid = INVALID_SOCKET;
@@ -95,7 +96,8 @@ class SocketTransport final : public Transport {
 public:
     Descriptor socket;
     std::string buffer;
-    size_t searched=0;
+    size_t searched=0,limit=16*1024*1024;
+    size_t max_message() const override { return limit; }
     void send_line(const std::string& line) override;
     bool read_line(std::string& line, Millis timeout) override;
     bool ready() const override { return buffer.find('\n',searched) != std::string::npos; }
@@ -105,7 +107,58 @@ public:
 
 std::string local_image_id() { return secret(); }
 
-LocalConnection start_local(const RuntimeCommand& command) {
+LocalConnection given_local(const std::string& address,size_t max_message) {
+    auto stream=std::make_unique<SocketTransport>();
+    stream->limit=max_message;
+    auto number=[&](size_t offset,int min,int max) {
+        int result=0;
+        auto end=address.data()+address.size();
+        auto parsed=std::from_chars(address.data()+offset,end,result);
+        if (parsed.ec!=std::errc{} || parsed.ptr!=end || result<min || result>max)
+            throw std::runtime_error("invalid test channel");
+        return result;
+    };
+#if !defined(_WIN32) && !defined(__ftl_windows__)
+    if (address.starts_with("fd:")) {
+        int fd=number(3,3,FD_SETSIZE-1);
+        sockaddr_storage peer{};
+        socklen_t len=sizeof(peer);
+        int kind=0;
+        socklen_t klen=sizeof(kind);
+        if (getpeername(fd,reinterpret_cast<sockaddr*>(&peer),&len) || peer.ss_family!=AF_UNIX ||
+            getsockopt(fd,SOL_SOCKET,SO_TYPE,&kind,&klen) || kind!=SOCK_STREAM)
+            throw std::runtime_error("expected a connected local socket for test");
+        stream->socket.fd=fd;
+        stream->socket.private_fd();
+        return {nullptr,std::move(stream)};
+    }
+#endif
+    const std::string prefix="tcp:127.0.0.1:";
+    if (!address.starts_with(prefix)) throw std::runtime_error("test channel must be a local socket or tcp:127.0.0.1:<port>");
+    int port=number(prefix.size(),1,65535);
+    auto env=std::getenv("RUTIS_CHANNEL_TOKEN");
+    if (!env || !*env || std::string_view(env).find_first_of("\r\n")!=std::string_view::npos)
+        throw std::runtime_error("test channel needs RUTIS_CHANNEL_TOKEN from the SDK test runner");
+#ifdef _WIN32
+    static Winsock winsock;
+#endif
+    stream->socket.fd=::socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+    if (stream->socket.fd==invalid) throw std::runtime_error("cannot create test socket");
+    stream->socket.private_fd();
+    sockaddr_in dest{};
+    dest.sin_family=AF_INET;
+    dest.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    dest.sin_port=htons(static_cast<unsigned short>(port));
+    if (::connect(stream->socket.fd,reinterpret_cast<sockaddr*>(&dest),sizeof(dest)))
+        throw std::runtime_error("cannot connect to SDK test channel");
+    int on=1;
+    setsockopt(stream->socket.fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char*>(&on), sizeof(on));
+    stream->send_line(env);
+    return {nullptr,std::move(stream)};
+}
+
+LocalConnection start_local(const RuntimeCommand& command,Clock::time_point deadline,
+                            const std::atomic_bool& stopping,size_t max_message) {
 #ifdef _WIN32
     static Winsock winsock;
 #endif
@@ -127,10 +180,12 @@ LocalConnection start_local(const RuntimeCommand& command) {
     auto child = std::make_unique<ChildProcess>(command, "tcp:127.0.0.1:" + std::to_string(ntohs(addr.sin_port)), token,
                                                 command.replaceable_image ? secret() : std::string{});
     auto stream = std::make_unique<SocketTransport>();
-    auto deadline = Clock::now() + 15s;
+    stream->limit=max_message;
     while (Clock::now() < deadline) {
+        if (stopping.load()) throw std::runtime_error(command.endpoint+" startup cancelled");
         if (child->exited()) throw std::runtime_error(command.endpoint + " exited before connecting");
-        if (!wait_readable({listener.fd}, 50ms)) continue;
+        auto left=std::chrono::duration_cast<Millis>(deadline-Clock::now());
+        if (!wait_readable({listener.fd},std::min(left,50ms))) continue;
         stream->socket.fd = accept(listener.fd, nullptr, nullptr);
         if (stream->socket.fd == invalid) throw std::runtime_error("accept failed");
         stream->socket.private_fd();
@@ -146,17 +201,23 @@ LocalConnection start_local(const RuntimeCommand& command) {
         setsockopt(stream->socket.fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
 #endif
         std::string presented;
-        if (stream->read_line(presented, 2000ms) && presented == token)
-            return {std::move(child),std::move(stream)};
+        auto auth=std::min(deadline,Clock::now()+2s);
+        while (!stopping.load() && Clock::now()<auth) {
+            if (stream->read_line(presented, std::min(std::chrono::duration_cast<Millis>(auth-Clock::now()),50ms))) {
+                if (presented==token) return {std::move(child),std::move(stream)};
+                break;
+            }
+        }
         stream->socket.reset();
         stream->buffer.clear();
+        stream->searched=0;
     }
-    throw std::runtime_error(command.endpoint + " timed out connecting");
+    throw std::runtime_error(command.endpoint + " greeting timed out before authenticating");
 }
 
 
 void SocketTransport::send_line(const std::string& line) {
-    if (line.size() > limit) throw std::runtime_error("frame exceeds 16 MiB");
+    if (line.size() > limit) throw std::runtime_error("frame exceeds local max_message");
     std::string packet = line + '\n';
     size_t offset = 0;
     while (offset < packet.size()) {
@@ -181,7 +242,7 @@ bool SocketTransport::read_line(std::string& line, Millis timeout) {
             return true;
         }
         searched=buffer.size();
-        if (buffer.size() > limit) throw std::runtime_error("frame exceeds 16 MiB");
+        if (buffer.size() > limit) throw std::runtime_error("frame exceeds local max_message");
         if (!wait_readable({socket.fd}, timeout)) return false;
         char bytes[16384];
         auto n = recv(socket.fd, bytes, sizeof(bytes), 0);

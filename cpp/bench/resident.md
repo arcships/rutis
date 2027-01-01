@@ -2,7 +2,9 @@
 
 [English](resident.en.md) · [使用和错误示例](../../docs/design-cpp-resident-2026-12-28.md) · [原构建基准](ftlc.md)
 
-从预编译包根目录启动，在编辑器里直接把 [transform.cpp](../resident/example/transform.cpp) 的 `2 * x` 改成 `3 * x` 并保存。宿主会输出 `reloaded transform.cpp #3 eval(3)=9 eval(-2)=-6`。示例只需本地文件和一个可信开发宿主。
+> 本文记录历史实验。复跑原命令请先[恢复快照](../archive/README.md)。现行维护范围见[切换说明](../../docs/design-cpp-transition-2026-12-31.md)。
+
+从预编译包根目录启动，在编辑器里直接把 [transform.cpp](../archive/original/resident/example/transform.cpp) 的 `2 * x` 改成 `3 * x` 并保存。宿主会输出 `reloaded transform.cpp #3 eval(3)=9 eval(-2)=-6`。示例只需本地文件和一个可信开发宿主。
 
 ```powershell
 .\target\ftlc\resident\rutis-host-ftlc.exe dev cpp/resident/example --resident
@@ -17,7 +19,7 @@ Windows 11 x64，Intel Core Ultra X7 358H，FTLC 0.4.27。每组先单独记录�
 | transform.cpp | 0.235 | 8.662 | 13.639 | 649 / 1000 | 4.08 | 17.56 | 49.21 |
 | unavailable.cpp | 0.231 | 8.506 | 17.730 | 522 / 1000 | 4.03 | 17.42 | 49.21 |
 
-[驱动](ftlc_iteration.py)从生成本轮修改开始计时，包含写入并关闭文件、目录通知、合并连续事件、读取源码、内存编译链接、换版、分派验证、再次读盘核对、释放旧版和读取文本结果。没有模型推理、进程启动或完整回归。首轮分别为 14.45 ms 和 7.92 ms。系统负载和磁盘访问会影响尾部延迟。两组的中位数低于 10 ms，P95 均超过。
+[驱动](../archive/original/bench/ftlc_iteration.py)从生成本轮修改开始计时，包含写入并关闭文件、目录通知、合并连续事件、读取源码、内存编译链接、换版、分派验证、再次读盘核对、释放旧版和读取文本结果。没有模型推理、进程启动或完整回归。首轮分别为 14.45 ms 和 7.92 ms。系统负载和磁盘访问会影响尾部延迟。两组的中位数低于 10 ms，P95 均超过。
 
 - 服务组每次改变 `state + x*2 + N` 中的 N。已有状态为 7。测试端每轮独立核对两次真实调用的结果。诊断组修改错误后缀并通过 `absent.get` 验证，末轮独立读回实际错误文本。基准使用现有管理通道设置初始状态、核对末轮状态和调用结果，源码只写入文件。独立运行测试还关闭了标准输入。
 - 两组分别使用同一宿主完成所有修改，Windows Job Object 在编辑期间都记录了 0 个新增进程。行代号、实例状态保持不变。业务语义需要写断言或独立测试。宿主内置探针只验证分派和诊断路径。

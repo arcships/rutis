@@ -1,3 +1,4 @@
+#include "checked.hpp"
 #include <rutis/host.hpp>
 #include "../src/loader.hpp"
 #include <fstream>
@@ -155,7 +156,13 @@ plugin=define_plugin(apply, inject=["counter"], provides={"read":{"inc":"async"}
     host.set_call_timeout(2s);
     host.dispatch("hold","emit");
     require(fs::exists(dir/"started") && !fs::exists(dir/"drained"),"emit waited for listener");
+    require(host.observability_snapshot().at("active_listeners")==1,"active remote listener missing");
     host.close_instance("b");
+    bool cancelled=false;
+    auto metrics=host.observability_snapshot();
+    for (auto& entry : metrics.at("rows"))
+        if (entry.at("phase")=="Listener" && entry.at("code_site")==6 && entry.at("cancelled")==1) cancelled=true;
+    require(metrics.at("active_listeners")==0 && cancelled,"missing remote cancellation");
     require(events.back().at("state")=="stopped","missing stopped event");
     require(fs::exists(dir/"drained"),"listener not drained");
     host.set_call_timeout(0ms);
@@ -190,14 +197,14 @@ plugin=define_plugin(apply, inject=["counter"], provides={"read":{"inc":"async"}
 int main(int argc,char** argv) {
     try {
         if (argc<3) throw std::runtime_error("need temp directory and python executable");
-        run(argv[1],argv[2]);
-        embedded_module(argv[1]);
+        RUTIS_CHECKED(run, argv[1],argv[2]);
+        RUTIS_CHECKED(embedded_module, argv[1]);
         if (argc>3 && fs::exists(argv[3])) {
             int count=0;
             RuntimeRegistry registry;
             for (auto& item : fs::directory_iterator(argv[3])) {
                 auto file=item.path()/"rutis.json";
-                if (fs::exists(file)) { detail::read(file,registry); ++count; }
+                if (fs::exists(file)) { detail::read(file,registry,true); ++count; }
             }
             std::cout<<"Read "<<count<<" persisted host configurations\n";
             require(count>=27,"missing historical fixtures");

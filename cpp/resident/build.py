@@ -1,14 +1,11 @@
-"""Build the opt-in development host with a private, patched copy of FTLC 0.4.27."""
-import argparse
+"""Prepare the pinned FTLC build shared by modules and the project editor."""
 import hashlib
-import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -63,39 +60,3 @@ def _prepare(cc, source, out):
         (work/"prepared.sha256").write_text(signature(work), encoding="ascii")
         work.rename(stage)
     return stage
-
-
-def main():
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--compiler", default=os.environ.get("FTLC"))
-    cli.add_argument("--source", type=Path, default=SOURCE)
-    cli.add_argument("--out-dir", type=Path, default=DEFAULT)
-    cli.add_argument("--prepare-only", action="store_true")
-    cli.add_argument("--measure", type=Path, help="save Windows build timing and peak memory")
-    args = cli.parse_args()
-    cc = build_ftlc.compiler(args.compiler)
-    out = args.out_dir.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    start = time.perf_counter_ns()
-    stage = prepare(cc, args.source.resolve(), out)
-    if args.prepare_only:
-        print(stage)
-        return
-    exe = out/"rutis-host-ftlc.exe"
-    cmd = build_ftlc.command(cc, HERE.parent, exe, opt="-O3")
-    cmd[1:1] = [*FLAGS[2:], "-I"+HERE.as_posix(), "-DRUTIS_RESIDENT", "-static",
-                (HERE/"compiler.cpp").as_posix(), (HERE/"watch.cpp").as_posix()]
-    if args.measure:
-        sys.path.insert(0, str(HERE.parent/"bench"))
-        from ftlc_build import measure
-        stats = measure(cmd, cwd=stage)
-        report = dict(host_build=stats, prepare_and_build_ms=(time.perf_counter_ns()-start)/1e6)
-        args.measure.parent.mkdir(parents=True, exist_ok=True)
-        args.measure.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    else:
-        subprocess.run(cmd, cwd=stage, check=True, timeout=240)
-    print(exe)
-
-
-if __name__ == "__main__":
-    main()

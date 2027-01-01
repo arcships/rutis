@@ -3,6 +3,8 @@ import Foundation
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif os(Windows)
+import WinSDK
 #endif
 
 /// The largest message a channel carries, as on the WebSocket channel.
@@ -24,9 +26,15 @@ package struct ChannelError: Error, CustomStringConvertible {
     package init(_ description: String) { self.description = description }
 }
 
+#if os(Windows)
+package typealias ChannelSocket = SOCKET
+#else
+package typealias ChannelSocket = Int32
 private func errnoText(_ what: String) -> ChannelError {
     ChannelError("\(what): \(String(cString: strerror(errno)))")
 }
+
+#endif
 
 /// A stream socket carrying one message per line.
 ///
@@ -36,7 +44,7 @@ private func errnoText(_ what: String) -> ChannelError {
 /// `stateLock` across a blocking read or write; a blocked `receive` waits in
 /// `poll`, which is what lets `close()` end it.
 package final class LineChannel: Channel, @unchecked Sendable {
-    private let fd: Int32
+    private let fd: ChannelSocket
     private let writeLock = Lock()
     private let stateLock = Lock()
     private var buffer: [UInt8] = []
@@ -48,8 +56,11 @@ package final class LineChannel: Channel, @unchecked Sendable {
     private var reading = false
 
     /// Takes `fd`, a connected stream socket.
-    package init(fd: Int32) {
+    package init(fd: ChannelSocket) {
         self.fd = fd
+        #if os(Windows)
+        WindowsStream.configure(fd)
+        #else
         var on: Int32 = 1
         #if canImport(Darwin)
         // A far end that went away fails a write instead of a SIGPIPE.
@@ -60,6 +71,7 @@ package final class LineChannel: Channel, @unchecked Sendable {
         var timeout = timeval(tv_sec: 60, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         _ = on
+        #endif
     }
 
     deinit { release() }
@@ -77,6 +89,9 @@ package final class LineChannel: Channel, @unchecked Sendable {
         if stateLock.withLock({ released }) { throw ChannelError("the channel is closed") }
         var offset = 0
         while offset < line.count {
+            #if os(Windows)
+            let written = try WindowsStream.send(fd, line, from: offset)
+            #else
             let written = line.withUnsafeBytes { raw in
                 write(fd, raw.baseAddress! + offset, line.count - offset)
             }
@@ -84,6 +99,8 @@ package final class LineChannel: Channel, @unchecked Sendable {
                 if errno == EINTR { continue }
                 throw errnoText("write")
             }
+            #endif
+            guard written > 0 else { throw ChannelError("the channel is closed") }
             offset += written
         }
     }
@@ -108,6 +125,9 @@ package final class LineChannel: Channel, @unchecked Sendable {
         }
         while true {
             if let newline = buffer[max(start, scanned)...].firstIndex(of: 0x0A) {
+                guard newline - start <= maxMessage else {
+                    throw ChannelError("a message exceeds the limit of \(maxMessage) bytes")
+                }
                 let line = Array(buffer[start ..< newline])
                 start = newline + 1
                 scanned = start
@@ -124,6 +144,12 @@ package final class LineChannel: Channel, @unchecked Sendable {
             if buffer.count - start > maxMessage {
                 throw ChannelError("a message exceeds the limit of \(maxMessage) bytes")
             }
+            #if os(Windows)
+            var chunk = [UInt8](repeating: 0, count: 65536)
+            let count: Int
+            do { count = try WindowsStream.receive(fd, &chunk) }
+            catch { if isShut { return nil }; throw error }
+            #else
             // Wait in poll, not in read: on macOS a read blocked on this
             // (non-main) thread is now and then not woken when the far end
             // shuts the socket down, and the process would wait forever for
@@ -144,6 +170,7 @@ package final class LineChannel: Channel, @unchecked Sendable {
                 if isShut { return nil }
                 throw errnoText("read")
             }
+            #endif
             if count == 0 {
                 if buffer.count > start { throw ChannelError("stream ended inside a message") }
                 return nil
@@ -169,7 +196,13 @@ package final class LineChannel: Channel, @unchecked Sendable {
         // reads it. Under the lock: a read ending now releases the
         // descriptor, and its number may at once be another socket's (a
         // new session's), which this must not shut down.
-        if !released { shutdown(fd, Int32(SHUT_RDWR)) }
+        if !released {
+            #if os(Windows)
+            _ = WinSDK.shutdown(fd, SD_BOTH)
+            #else
+            shutdown(fd, Int32(SHUT_RDWR))
+            #endif
+        }
         let busy = reading
         stateLock.unlock()
         if !busy { release() }
@@ -185,7 +218,13 @@ package final class LineChannel: Channel, @unchecked Sendable {
         stateLock.unlock()
         // After any write under way: a later one sees `released`.
         writeLock.lock()
+        #if os(Windows)
+        _ = closesocket(fd)
+        #elseif canImport(Darwin)
         _ = Darwin.close(fd)
+        #else
+        _ = Glibc.close(fd)
+        #endif
         writeLock.unlock()
     }
 }
@@ -197,6 +236,7 @@ package final class LineChannel: Channel, @unchecked Sendable {
 package let channelTokenVariable = "RUTIS_CHANNEL_TOKEN"
 
 package enum Channels {
+    #if !os(Windows)
     /// A pair of connected channels in this process (a socket pair).
     package static func pair() throws -> (LineChannel, LineChannel) {
         var fds: [Int32] = [0, 0]
@@ -204,10 +244,17 @@ package enum Channels {
         return (LineChannel(fd: fds[0]), LineChannel(fd: fds[1]))
     }
 
+    #endif
+
     /// The local channel `spec` names: `fd:<n>` (an inherited socket),
     /// `tcp:<host>:<port>` (dialed, presenting RUTIS_CHANNEL_TOKEN first), or
     /// `unix:<path>` / a bare path (dialed).
     package static func open(_ spec: String) throws -> LineChannel {
+        #if os(Windows)
+        guard spec.hasPrefix("tcp:127.0.0.1:") else {
+            throw ChannelError("the Windows local channel requires tcp:127.0.0.1:<port>")
+        }
+        #else
         if spec.hasPrefix("fd:") {
             guard let fd = Int32(spec.dropFirst(3)), fd >= 0 else { throw ChannelError("invalid channel \(spec)") }
             guard fcntl(fd, F_GETFD) != -1 else { throw ChannelError("no file descriptor \(fd)") }
@@ -215,30 +262,31 @@ package enum Channels {
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
             return LineChannel(fd: fd)
         }
+        #endif
         if spec.hasPrefix("tcp:") {
             let address = String(spec.dropFirst(4))
             let token = ProcessInfo.processInfo.environment[channelTokenVariable] ?? ""
             // Spent once connected: what this process starts does not inherit it.
+            #if os(Windows)
+            _ = SetEnvironmentVariableW(Array(channelTokenVariable.utf16) + [0], nil)
+            #else
             unsetenv(channelTokenVariable)
+            #endif
             guard !token.isEmpty else { throw ChannelError("\(channelTokenVariable) is not set for \(spec)") }
             let fd = try dialTCP(address)
             let channel = LineChannel(fd: fd)
-            var line = Array(token.utf8)
-            line.append(0x0A)
-            var offset = 0
-            while offset < line.count {
-                let written = line.withUnsafeBytes { raw in write(fd, raw.baseAddress! + offset, line.count - offset) }
-                if written < 0 {
-                    if errno == EINTR { continue }
-                    throw errnoText("write")
-                }
-                offset += written
-            }
+            try channel.send(Array(token.utf8))
             return channel
         }
+        #if os(Windows)
+        throw ChannelError("unknown channel")
+        #else
         let path = spec.hasPrefix("unix:") ? String(spec.dropFirst(5)) : spec
         return LineChannel(fd: try dialUnix(path))
+        #endif
     }
+
+    #if !os(Windows)
 
     static func dialUnix(_ path: String) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -304,4 +352,5 @@ package enum Channels {
         }
         throw lastError
     }
+    #endif
 }

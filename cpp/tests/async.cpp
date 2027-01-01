@@ -1,3 +1,4 @@
+#include "checked.hpp"
 #include <rutis/host.hpp>
 #include <iostream>
 #include <thread>
@@ -251,7 +252,9 @@ void abandoned() {
             ctx.provide("late",number(0));
         }},fast()});
         until([&]{core.poll();},[&]{return gate->entered.load() && core.providers().contains("fast");});
-        core.shutdown();
+        core.shutdown(50ms);
+        auto failures=core.take_errors();
+        require(failures.size()==2,"abandoned tasks must be diagnosed");
         require(!gate->left.load() && cleaned->load()==0 && parent->load()==0,"shutdown joined or raced blocked apply");
         core.reconcile({fast()});
         require(core.call("fast","get")==42,"fresh loop after abandoned work");
@@ -263,13 +266,13 @@ void abandoned() {
 int main(int argc,char** argv) {
     try {
         require(argc==2,"expected empty project fixture");
-        startup(argv[1]);
-        calls();
-        lifecycle();
-        sync_wait();
-        nested();
-        updating();
-        validation(argv[1]);
-        abandoned();
+        RUTIS_CHECKED(startup, argv[1]);
+        RUTIS_CHECKED(calls);
+        RUTIS_CHECKED(lifecycle);
+        RUTIS_CHECKED(sync_wait);
+        RUTIS_CHECKED(nested);
+        RUTIS_CHECKED(updating);
+        RUTIS_CHECKED(validation, argv[1]);
+        RUTIS_CHECKED(abandoned);
     } catch (const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; }
 }

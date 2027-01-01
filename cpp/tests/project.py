@@ -11,12 +11,12 @@ import tempfile
 import time
 import threading
 
-from resident import Host, ROOT
+ROOT = Path(__file__).resolve().parents[2]
 
 EXE = ROOT/"target/ftlc/project/rutis-project.exe"
 SOURCE = ROOT/"cpp"
 LABEL = '? "host" : id'
-SUFFIX = '" is not available"'
+SUFFIX = 'const char* suffix=" is not available"'
 
 
 def prepare(root):
@@ -48,9 +48,64 @@ def fields(line):
     return {key:int(value) for key,value in re.findall(r"(\w+)=(\d+)",line)}
 
 
+class Host:
+    def __init__(self, directory, exe, *, timeout=60, env=None):
+        self.proc = subprocess.Popen([exe, "dev", ".", "--project", "--stdio"], cwd=directory,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", env=env)
+        self.watchdog = threading.Timer(timeout, self.proc.kill)
+        self.watchdog.daemon = True
+        self.watchdog.start()
+        self.log = []
+        try:
+            self.initial = self._reply()["value"]
+        except BaseException:
+            self.close()
+            raise
+
+    def read(self):
+        line = self.proc.stdout.readline()
+        if not line:
+            raise RuntimeError(f"host exited ({self.proc.poll()}) {self.log[-10:]}")
+        return line.rstrip("\r\n")
+
+    def _reply(self):
+        while True:
+            line = self.read()
+            if line.startswith("rutis> "):
+                return json.loads(line[7:])
+            self.log.append(line)
+
+    def request(self, op, *, ok=True, **fields):
+        self.proc.stdin.write(json.dumps(dict(op=op, **fields))+"\n")
+        self.proc.stdin.flush()
+        reply = self._reply()
+        if reply["ok"] != ok:
+            raise AssertionError(reply)
+        return reply["value" if ok else "error"]
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            if self.proc.wait(timeout=10):
+                raise RuntimeError(f"host failed {self.log[-10:]}")
+        finally:
+            self.watchdog.cancel()
+            if self.proc.poll() is None:
+                self.proc.kill()
+                self.proc.wait()
+            self.proc.stdout.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
 class Project(Host):
     def __init__(self, root, exe=EXE, **options):
-        super().__init__(root,exe,mode="--project",**options)
+        super().__init__(root,exe,**options)
         self.root = root
         self.ready = next(line for line in self.log if line.startswith("project ready "))
 
@@ -96,9 +151,9 @@ def standalone(root, exe):
             event("ready")
             path = root/"cpp/src/core.cpp"
             original = path.read_bytes()
-            path.write_bytes(original.replace(SUFFIX.encode(),b'" changed on disk"'))
+            path.write_bytes(original.replace(SUFFIX.encode(),b'const char* suffix=" changed on disk"'))
             line = event("applied")
-            assert " mode=body " in line and fields(line)["ir"]==1
+            assert " mode=body " in line and fields(line)["ir"]==1, line
             assert fields(line)["switched"]==1 and "rutis::Impl::call" in line, line
             print(line.strip())
         finally:
@@ -142,7 +197,7 @@ def verify(root, exe, report=None):
         assert provider()=="long"
         single(host,"src/loader.cpp",("name.size()<2","name.size() < 2"),count=0)
         print(host.log[-1])
-        row = single(host,"src/core.cpp",(SUFFIX,'" is offline"'))
+        row = single(host,"src/core.cpp",(SUFFIX,'const char* suffix=" is offline"'))
         assert row["regions"]==2 and row["reclaimed"]==3
         assert host.log[-1].endswith("rutis::Impl::call")
         assert absent()=="service absent is offline"
@@ -154,7 +209,7 @@ def verify(root, exe, report=None):
         assert absent()=="service absent is offline"
         host.changed("src/core.cpp",('" is offline"','" is offline" + '),reject="compile-error")
         assert absent()=="service absent is offline"
-        host.changed("src/core.cpp",('" is offline" + ',SUFFIX))
+        host.changed("src/core.cpp",('const char* suffix=" is offline" + ',SUFFIX))
         assert absent()=="service absent is not available"
         host.changed("src/core.cpp",("~Scope() { stack.pop_back(); }","~Scope() { stack.bad_pop(); }"),
                      reject="compile-error")
@@ -304,7 +359,7 @@ def escaping(root,exe):
         assert r3["retired"]==2 and r3["images"]==2
         print("PASS returned const char* retains its address across code retirement and reuse")
         # A failed multi-function save cannot publish new pages or pins.
-        old='if (stopping) std::_Exit(2);'
+        old='if (stopping.exchange(true)) std::_Exit(2);'
         revised=old.replace('_Exit(2)','_Exit(3)')
         newprobe=probe.replace('test.text','test.new-key')
         rejected=host.changed("src/main.cpp",(old,revised),(probe,newprobe),reject="rebuild-required active root")
@@ -373,7 +428,7 @@ def buffers(root,exe):
             ed.flush(key)
             assert path.read_bytes()==encode(before.replace(LABEL,b))
             # Unleased files still use the directory watcher.
-            host.changed("src/core.cpp",(SUFFIX,'" changed elsewhere"'))
+            host.changed("src/core.cpp",(SUFFIX,'const char* suffix=" changed elsewhere"'))
             assert host.request("call",target="absent.get",ok=False)=="service absent changed elsewhere"
             print("PASS versioned in-memory saves, BOM/CRLF, stale/ambiguous edits, semantic and disk vetoes")
         assert path.read_bytes()==encode(before.replace(LABEL,b))

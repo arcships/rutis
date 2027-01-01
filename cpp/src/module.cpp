@@ -203,6 +203,7 @@ std::string read_text(const fs::path& p) {
     if (!in) throw std::runtime_error("cannot read C++ source: "+utf8(p));
     return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
 }
+#ifndef RUTIS_NO_SOURCE_MODULES
 struct Sources {
     fs::path root;
     std::vector<fs::path> files;
@@ -249,6 +250,7 @@ struct Sources {
         return src;
     }
 };
+#endif
 }
 #ifdef RUTIS_CPP_ENGINE
 extern "C" __attribute__((export_name("rutis_module_dispatch")))
@@ -256,9 +258,12 @@ long long rutis_module_dispatch(void* self,int op,const char* a,const char* b,lo
     return Frame::dispatch(self,op,a,b,x,y);
 }
 #endif
+#ifndef RUTIS_NO_RUST_NATIVE
 NativeModule load_rust_module(const std::filesystem::path& binary,const std::string& name) {
     return load(detail::rust_image(binary),"rust-native",name);
 }
+#endif
+#ifndef RUTIS_NO_SOURCE_MODULES
 RuntimePlan cpp_module(const std::string& name,const Json& settings,const std::filesystem::path& base) {
     using namespace detail;
     if (name.empty() || name.starts_with("/") || name.find("..")!=name.npos ||
@@ -287,4 +292,5 @@ RuntimePlan cpp_module(const std::string& name,const Json& settings,const std::f
     };
     return plan;
 }
+#endif
 } // namespace rutis

@@ -290,6 +290,9 @@ class RutisHost internal constructor(
     fun registerService(service: String, handler: (method: String, payload: ByteArray) -> ByteArray) =
         backend.fastServiceRegister(handle, service, handler)
 
+    fun registerService(service: String, methods: List<String>, handler: (method: String, payload: ByteArray) -> ByteArray) =
+        backend.fastServiceRegisterMethods(handle, service, methods, handler)
+
     fun unregisterService(service: String) = backend.fastServiceUnregister(handle, service)
 
     fun callServiceInto(

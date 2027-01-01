@@ -23,11 +23,8 @@ long long rutis_apply(int lo,int hi,int,int) {
     return 1;
 }
 )cpp";
-    std::shared_ptr<resident::Transform> image=compiler.module(unit);
-    return [image](Module& frame) {
-        auto ptr=reinterpret_cast<unsigned long long>(&frame);
-        if(image->eval(int(ptr),int(ptr>>32))!=1) throw std::runtime_error("bad module entry");
-    };
+    std::shared_ptr<resident::ModuleImage> image=compiler.module(unit);
+    return [image](Module& frame) {image->apply(&frame);};
 }
 }
 #elif defined(RUTIS_PORTABLE_MODULES)

@@ -10,7 +10,7 @@ For direct agent edits over an existing local control stream, see [resident sour
 
 ~~~powershell
 python -B cpp/project/build.py
-.\target\ftlc\project\rutis-project.exe dev cpp/resident/example --project
+.\target\ftlc\project\rutis-project.exe dev cpp/examples/development --project
 ~~~
 
 In [loader.cpp](../src/loader.cpp), change `? "host" : id` in `Host::status` to `? "builtin" : id` and save. The next `status` request returns `"builtin"` for `services["rutis/loader"]`. No registration or edit protocol is required. In this observed log, `us` measures the compiler thread in microseconds.

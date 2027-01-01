@@ -11,22 +11,24 @@
 // package's `src` files (crates/rutis-bridge/tests/bun_runtime.rs) leaves the
 // testing tool's folder out, and `runner` registers rows
 // (docs/design-test-tool-definition-load-2026-11-01.md).
+// Two generations can briefly share a public id during a transactional
+// update. Expiring either must leave the other generation visible.
 const rows = new Map()
 
-/**
- * What the row `id` provides, from now until it unloads: `services` is read
- * each time, so a withdrawal during the row's life shows at once.
- */
-export function followRow(id, services) {
-  rows.set(id, services)
+export function followRow(key, id, services) {
+  let copies = rows.get(id)
+  if (!copies) rows.set(id, copies = new Map())
+  copies.set(key, services)
 }
 
-/** The row `id` unloaded: nothing of it is provided here. */
-export function forgetRow(id) {
-  rows.delete(id)
+export function forgetRow(key, id) {
+  const copies = rows.get(id)
+  if (!copies) return
+  copies.delete(key)
+  if (!copies.size) rows.delete(id)
 }
 
-/** The names the row `id` provides now, sorted; none for a row not loaded here. */
 export function providedBy(id) {
-  return rows.get(id)?.() ?? []
+  const copies = rows.get(id)
+  return copies ? [...copies.values()].at(-1)?.() ?? [] : []
 }

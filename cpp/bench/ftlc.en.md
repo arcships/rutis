@@ -2,6 +2,8 @@
 
 [中文](ftlc.md) · [Build guide](../README.en.md)
 
+> Historical baseline. See the [current scope and acceptance tests](../../docs/design-cpp-transition-2026-12-31.en.md) before using these results.
+
 Windows 11 x64, Intel Core Ultra X7 358H, FTLC 0.4.27 experimental Windows build. Every job starts a new compiler process with `-std=c++23 -j4 --cache=off` and produces a complete executable from all host sources. One warm-up pair precedes 21 measured pairs, full build followed by an edit. Times show median / P95, CPU is the median, and memory is the maximum across all 42 timed builds.
 
 | Build | Full ms | One edit ms | Edit CPU ms | Max working set MiB | Max commit MiB |

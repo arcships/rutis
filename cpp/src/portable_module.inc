@@ -4,6 +4,9 @@
 #include <fstream>
 #include <cstdlib>
 #include <random>
+#include <chrono>
+#include <charconv>
+#include <thread>
 #include <vector>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -12,9 +15,11 @@
 #endif
 #include <bit>
 #include <windows.h>
+#include "job.hpp"
 #else
 #include <dlfcn.h>
 #include <spawn.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <cerrno>
 #ifdef __APPLE__
@@ -66,6 +71,14 @@ extern "C" RUTIS_EXPORT int rutis_entry(rutis::Module* m) noexcept {
 }
 )cpp";
         out.close();
+        unsigned limit=60000;
+        if (auto setting=std::getenv("RUTIS_COMPILER_TIMEOUT_MS")) {
+            std::string text(setting);
+            auto end=text.data()+text.size();
+            auto parsed=std::from_chars(text.data(),end,limit);
+            if (parsed.ec!=std::errc{} || parsed.ptr!=end || !limit || limit>3600000)
+                throw std::runtime_error("invalid RUTIS_COMPILER_TIMEOUT_MS");
+        }
         auto env=std::getenv("RUTIS_CXX");
         fs::path cc=env ? env : RUTIS_CXX;
         if (!env && !fs::is_regular_file(cc)) cc=cc.filename();
@@ -78,11 +91,17 @@ extern "C" RUTIS_EXPORT int rutis_entry(rutis::Module* m) noexcept {
         STARTUPINFOW startup{};
         startup.cb=sizeof(startup);
         PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(nullptr,cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,dir.c_str(),&startup,&pi))
+        ChildTree compiler;
+        if (!CreateProcessW(nullptr,cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW|CREATE_SUSPENDED,nullptr,dir.c_str(),&startup,&pi))
             throw std::runtime_error("cannot start C++ compiler, set RUTIS_CXX");
-        CloseHandle(pi.hThread);
+        compiler.start(pi.hProcess,pi.hThread);
         DWORD rc=1;
-        WaitForSingleObject(pi.hProcess,INFINITE);
+        auto status=WaitForSingleObject(pi.hProcess,limit);
+        if (status!=WAIT_OBJECT_0) {
+            TerminateProcess(pi.hProcess,1);
+            CloseHandle(pi.hProcess);
+            throw std::runtime_error(status==WAIT_TIMEOUT ? "C++ compiler timed out" : "compiler wait failed");
+        }
         GetExitCodeProcess(pi.hProcess,&rc);
         CloseHandle(pi.hProcess);
         if (rc) throw std::runtime_error("compile-error");
@@ -101,10 +120,25 @@ extern "C" RUTIS_EXPORT int rutis_entry(rutis::Module* m) noexcept {
 #else
         auto environment=environ;
 #endif
-        if (posix_spawnp(&pid,cc.c_str(),nullptr,nullptr,ptrs.data(),environment))
-            throw std::runtime_error("cannot start C++ compiler, set RUTIS_CXX");
+        posix_spawnattr_t attr;
+        if (posix_spawnattr_init(&attr)) throw std::runtime_error("compiler attributes failed");
+        auto failed=posix_spawnattr_setpgroup(&attr,0) || posix_spawnattr_setflags(&attr,POSIX_SPAWN_SETPGROUP) ||
+                    posix_spawnp(&pid,cc.c_str(),nullptr,&attr,ptrs.data(),environment);
+        posix_spawnattr_destroy(&attr);
+        if (failed) throw std::runtime_error("cannot start C++ compiler, set RUTIS_CXX");
         int rc=0;
-        while (waitpid(pid,&rc,0)<0) if (errno!=EINTR) throw std::runtime_error("compiler wait failed");
+        auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(limit);
+        for (;;) {
+            auto result=waitpid(pid,&rc,WNOHANG);
+            if (result==pid) break;
+            if (result<0 && errno!=EINTR) throw std::runtime_error("compiler wait failed");
+            if (std::chrono::steady_clock::now()>=deadline) {
+                kill(-pid,SIGKILL);
+                while (waitpid(pid,&rc,0)<0 && errno==EINTR) {}
+                throw std::runtime_error("C++ compiler timed out");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
         if (!WIFEXITED(rc) || WEXITSTATUS(rc)) throw std::runtime_error("compile-error");
         handle=dlopen(output.c_str(),RTLD_NOW|RTLD_LOCAL);
         if (!handle) throw std::runtime_error(dlerror());

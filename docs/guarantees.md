@@ -1,16 +1,19 @@
-# rutis 核心承诺登记表
+# rutis 核心与 SDK 承诺
 
 [English](guarantees.en.md) · [质量规范](quality-standard.md) · [质量执行现状](quality-status.md)
 
-本表只登记 rutis 的 **核心承诺（P0 抽象不变量，Q3.1）**——即一旦失效、使用者无法在自己代码里绕过的边界保证：依赖门控、清理恰好一次、失败回滚与旧状态继续工作、按服务名依赖、跨边界显式报错不静默降级、中断显式失败不假成功不自动重试副作用、结束后无残余。
+这里记录已发布内核及 SDK 的承诺。[机读登记表](guarantees.json) 分开记录原版状态与 C++ 候选测试。候选测试通过仅说明列明的场景通过，发布还需检查 [C++ 验收证据](../cpp/bench/guarantees.md)。
 
 普通契约行为与实现细节不进本表，由对应测试与公开 API 快照直接保护（#1372、#1376）。已删除或撤回的条目直接移出本表，历史留在 `git log` 与 `CHANGELOG`。
 
-CI 的 `links` 任务运行 `node tools/check-guarantees.mjs` 做正向形式核对：本表只含核心承诺、中英两版一致，且“验证”列指出的测试存在并带 `guarantee: <编号>` 标记。
+CI 运行 `node tools/check-guarantees.mjs` 核对中英文编号、类别、状态、链接以及原版测试名和标记。加 `--write` 更新统计。
 
 ## 统计
 
-- 核心承诺合计：**40 条**（已验证 33、部分验证 7、未验证 0）。
+<!-- counts -->
+- 核心承诺共 **41 条**（已验证 33、部分验证 8、未验证 0）。
+- SDK承诺共 **1 条**（已验证 0、部分验证 1、未验证 0）。
+<!-- end counts -->
 - 发布前核对（Q9.4.4）：未验证的核心承诺必须为 **0**。
 
 ---
@@ -100,4 +103,4 @@ CI 的 `links` 任务运行 `node tools/check-guarantees.mjs` 做正向形式核
 
 | 保证 | 内容 | 类别 | 状态 | 证据 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| `sdk/managed-timers` | 托管的 `ctx.timeout` / `ctx.interval` 在卸载时取消且不再触发；一次性 timeout 自然结束后从卸载栈摘除；interval 的下一拍在上一次回调（含异步）完成后才开始，不重叠；返回的取消句柄幂等、可在回调内自取消；在途回调 Rust/Python 协作取消并等退出、Node/Bun 等 Promise 收尾；回调异常/拒绝按行报告、不炸共享进程；原生 Cordis 插件没有这两个方法；裸 timer/socket/pool 仍是作者责任。范围：Rust、Node 叶子、Bun、Python；Swift/Kotlin 不在 0.25 这条保证内 | 核心承诺 | 部分验证 | `rutis/tests/managed_timers.rs::timeout_fires_once_normally`、`::timeout_cancelled_early_does_not_fire`、`::timeout_does_not_fire_when_plugin_unloads_before_delay`、`::interval_fires_multiple_times_and_stops_on_unload`、`::interval_does_not_overlap_slow_async_callbacks`、`::timer_registration_during_unload_and_after_dispose_is_refused`、`::timer_callback_error_and_panic_are_contained_and_reported_to_error_sink`、`::unload_cancels_and_awaits_inflight_timer_drop_before_earlier_lifo_cleanup`；Node `node/rutis-runtime/test/managed-timers.test.mjs`、Bun `bun/rutis-bun/test/managed-timers.test.ts`、Python `python/rutis/tests/test_managed_timers.py`；`specs/managed-timers` 的 8 个配置 | 设计 D1–D8；Go/Swift/Kotlin 单行 timer 后续 |
+| `sdk/managed-timers` | 托管的 `ctx.timeout` / `ctx.interval` 在卸载时取消且不再触发；一次性 timeout 自然结束后从卸载栈摘除；interval 的下一拍在上一次回调（含异步）完成后才开始，不重叠；返回的取消句柄幂等、可在回调内自取消；在途回调 Rust/Python 协作取消并等退出、Node/Bun 等 Promise 收尾；回调异常/拒绝按行报告、不炸共享进程；原生 Cordis 插件没有这两个方法；裸 timer/socket/pool 仍是作者责任。范围：Rust、Node 叶子、Bun、Python；Swift/Kotlin 不在 0.25 这条保证内 | SDK 承诺 | 部分验证 | `rutis/tests/managed_timers.rs::timeout_fires_once_normally`、`::timeout_cancelled_early_does_not_fire`、`::timeout_does_not_fire_when_plugin_unloads_before_delay`、`::interval_fires_multiple_times_and_stops_on_unload`、`::interval_does_not_overlap_slow_async_callbacks`、`::timer_registration_during_unload_and_after_dispose_is_refused`、`::timer_callback_error_and_panic_are_contained_and_reported_to_error_sink`、`::unload_cancels_and_awaits_inflight_timer_drop_before_earlier_lifo_cleanup`；Node `node/rutis-runtime/test/managed-timers.test.mjs`、Bun `bun/rutis-bun/test/managed-timers.test.ts`、Python `python/rutis/tests/test_managed_timers.py`；`specs/managed-timers` 的 8 个配置 | 设计 D1–D8；Go/Swift/Kotlin 单行 timer 后续 |

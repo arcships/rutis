@@ -24,13 +24,15 @@ import {
 const enc = new TextEncoder()
 const dec = new TextDecoder()
 
-const buildDir = mkdtempSync(join(tmpdir(), 'rutis-napi-'))
-const addonPath = join(buildDir, 'rutis_napi.node')
-execFileSync('sh', [new URL('../scripts/build-napi.sh', import.meta.url).pathname, addonPath])
-process.env.RUTIS_NAPI_ADDON = addonPath
-process.on('exit', () => {
-  try { rmSync(buildDir, { recursive: true, force: true }) } catch {}
-})
+if (!process.env.RUTIS_NAPI_ADDON) {
+  const buildDir = mkdtempSync(join(tmpdir(), 'rutis-napi-'))
+  const addonPath = join(buildDir, 'rutis_napi.node')
+  execFileSync('sh', [new URL('../scripts/build-napi.sh', import.meta.url).pathname, addonPath])
+  process.env.RUTIS_NAPI_ADDON = addonPath
+  process.on('exit', () => {
+    try { rmSync(buildDir, { recursive: true, force: true }) } catch {}
+  })
+}
 
 async function eventually(what, check, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs

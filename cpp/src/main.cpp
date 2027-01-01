@@ -1,21 +1,23 @@
 #include <rutis/host.hpp>
-#include "reload.hpp"
-#ifdef RUTIS_RESIDENT
-#include "watch.hpp"
+#include <rutis/config.hpp>
+#ifdef RUTIS_EMBEDDED_PACKAGES
+#include <rutis/embedded.hpp>
 #endif
+#include "reload.hpp"
+#include "control.hpp"
+#include "testing.hpp"
+#include "types.hpp"
+#include "debug.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cmath>
 #include <cstdlib>
-#ifdef _WIN32
+#include <cstdio>
 #include <mutex>
 #include <condition_variable>
 #include <thread>
-#else
-#include <sys/time.h>
-#endif
 #include <fstream>
 #include <iostream>
 #ifdef _WIN32
@@ -30,6 +32,9 @@
 #endif
 
 #include "upgrade.hpp"
+#if !defined(_WIN32) && !defined(__ftl_windows__)
+#include "launcher_unix.hpp"
+#endif
 
 #ifdef RUTIS_PROJECT
 extern "C" void rutis_project_start();
@@ -42,12 +47,14 @@ namespace fs = std::filesystem;
 using namespace rutis;
 using namespace std::chrono_literals;
 namespace {
-volatile std::sig_atomic_t stopping = 0;
-volatile std::sig_atomic_t reloading = 0;
+static_assert(std::atomic_bool::is_always_lock_free);
+std::atomic_bool stopping{false}, reloading{false};
 void stop(int) {
-    if (stopping) std::_Exit(2);
-    stopping = 1;
+    if (stopping.exchange(true)) std::_Exit(2);
 }
+#if !defined(_WIN32) && !defined(__ftl_windows__)
+detail::LauncherTerms launcher;
+#endif
 std::chrono::milliseconds shutdown_timeout{10000};
 void set_timeout(const std::string& text) {
     char* end=nullptr;
@@ -61,56 +68,121 @@ void set_timeout(const std::string& text) {
     setenv("RUTIS_SHUTDOWN_TIMEOUT",text.c_str(),1);
 #endif
 }
-// A cleanup may block inside a plugin or while waiting for the transport.
-// This watchdog never touches host state or runs a cleanup a second time.
-void finish(Host& host) {
-#ifndef _WIN32
-    // The CLI owns the process timer. Keep this out of the embedding API.
-    auto expired=[](int) {
-        constexpr char message[]="rutis-host: shutdown timed out\n";
-        (void)::write(STDERR_FILENO,message,sizeof(message)-1);
-        std::_Exit(2);
-    };
-    std::signal(SIGALRM,expired);
-    itimerval timer{};
-    timer.it_value.tv_sec=shutdown_timeout.count()/1000;
-    timer.it_value.tv_usec=shutdown_timeout.count()%1000*1000;
-    if (::setitimer(ITIMER_REAL,&timer,nullptr)!=0)
-        throw std::runtime_error("cannot set shutdown timer");
-    struct Cancel {
-        ~Cancel() {
-            itimerval disabled{};
-            ::setitimer(ITIMER_REAL,&disabled,nullptr);
-        }
-    } cancel;
-    host.shutdown();
-#else
+// A signal handler can interrupt the main thread inside a call, startup or
+// reload. Only change the flag there. Normal thread context owns cancellation
+// and the deadline, including the time spent unwinding the interrupted work.
+class Shutdown {
+    using Clock=std::chrono::steady_clock;
+    Host& host;
     std::mutex mutex;
     std::condition_variable ready;
-    bool done=false;
-    std::thread deadline([&] {
+    bool closing=false,done=false;
+    Clock::time_point deadline=Clock::time_point::max();
+    std::thread worker;
+    void monitor() {
         std::unique_lock lock(mutex);
-        if (!ready.wait_for(lock,shutdown_timeout,[&]{return done;})) {
-            std::cerr << "rutis-host: shutdown timed out\n" << std::flush;
+        auto signals=[] {
+#if !defined(_WIN32) && !defined(__ftl_windows__)
+            auto count=launcher.poll();
+            for (unsigned i=0;i<count;++i) {
+                if (stopping.exchange(true)) {
+                    std::fputs("rutis-host: SIGTERM: cleanups did not finish\n",stderr);
+                    std::_Exit(2);
+                }
+                std::fputs("rutis-host: SIGTERM: stopping\n",stderr);
+            }
+#endif
+        };
+        while (!stopping.load() && !closing && !done) {
+            signals();
+            if (!stopping) ready.wait_for(lock,25ms);
+        }
+        if (done) return;
+        if (!closing) {
+            deadline=Clock::now()+shutdown_timeout;
+            host.request_stop();
+        }
+        // Give the host a bounded window to emit its per-row diagnostics and
+        // dispose OS handles after the shared cleanup budget has expired.
+        auto end=deadline+300ms;
+        while (!done && Clock::now()<end) {
+            signals();
+            ready.wait_until(lock,std::min(end,Clock::now()+25ms));
+        }
+        if (!done) {
+            std::fputs("rutis-host: shutdown timed out during startup, call or cleanup\n",stderr);
+            std::fflush(stderr);
             std::_Exit(2);
         }
-    });
-    std::exception_ptr error;
-    try { host.shutdown(); } catch (...) { error=std::current_exception(); }
-    { std::lock_guard lock(mutex); done=true; }
-    ready.notify_all();
-    deadline.join();
-    if (error) std::rethrow_exception(error);
-#endif
+    }
+public:
+    explicit Shutdown(Host& owner):host(owner),worker([this]{monitor();}) {}
+    ~Shutdown() {
+        {std::lock_guard lock(mutex);done=true;}
+        ready.notify_all();
+        worker.join();
+    }
+    int finish() {
+        {
+            std::lock_guard lock(mutex);
+            closing=true;
+            if (deadline==Clock::time_point::max()) deadline=Clock::now()+shutdown_timeout;
+        }
+        ready.notify_all();
+        auto left=std::max(0ms,std::chrono::ceil<std::chrono::milliseconds>(deadline-Clock::now()));
+        auto report=host.shutdown_report(left);
+        if (report.at("clean")==true) return 0;
+        auto why=report.at("unfinished").text();
+        bool timeout=Clock::now()>=deadline || why.find("timed out")!=std::string::npos ||
+            why.find("deadline reached")!=std::string::npos || why.find("forced process exit")!=std::string::npos;
+        std::cerr<<"rutis-host: "<<(timeout?"shutdown timed out: ":"shutdown failed: ")<<why<<'\n';
+        return timeout ? 2 : 1;
+    }
+};
+
+#if defined(_WIN32) || defined(__ftl_windows__)
+#ifdef __ftl_windows__
+extern "C" {
+void* console_exe(void*) __attribute__((import_module("kernel32.dll"),import_name("GetModuleHandleA")));
+void* console_export(void*,const char*) __attribute__((import_module("kernel32.dll"),import_name("GetProcAddress")));
+int console_install(void*,int) __attribute__((import_module("kernel32.dll"),import_name("SetConsoleCtrlHandler")));
+int rutis_console(unsigned event) __attribute__((export_name("rutis_console")));
 }
+extern "C" int rutis_console(unsigned event) {
+#else
+BOOL WINAPI rutis_console(DWORD event) {
+#endif
+    if (event==0 || event==1) {stop(0);return 1;}
+    if (event!=2 && event!=5 && event!=6) return 0;
+    stopping=true;
+    // Returning from a CTRL_CLOSE handler terminates the process. Leave
+    // the main thread time to run cleanup and exit with its own status.
+    std::this_thread::sleep_for(5s);
+    return 1;
+}
+void install_console() {
+#ifdef __ftl_windows__
+    // FTLC function pointers are table indexes. Use the Win64 export.
+    auto handler=console_export(console_exe(nullptr),"rutis_console");
+    if (!handler || !console_install(handler,1))
+#else
+    if (!SetConsoleCtrlHandler(rutis_console,TRUE))
+#endif
+        throw std::runtime_error("cannot install console control handler");
+}
+#endif
 const char usage[] =
     "rutis-host (C++ / protocol 5)\n"
+    "  rutis-host test <plugin> --channel <channel> | -- <runtime command...> <project>\n"
+    "  rutis-host types [directory|contract.json] [-o file.d.ts] [--python file.py] [--against inspect.json]\n"
+    "  rutis-host compose <layers.json>\n"
+    "  rutis-host normalize [rutis.json]\n"
     "  rutis-host check [rutis.json] [--strict] [--json]\n"
     "  rutis-host run [rutis.json] [--watch-config] [--stdio] [--wait-ready] [--shutdown-timeout seconds]\n"
-    "  rutis-host dev [dir] [--stdio]\n"
-#ifdef RUTIS_RESIDENT
-    "  rutis-host-ftlc dev [dir] --resident [--stdio] (trusted C++ files only)\n"
-#endif
+    "  rutis-host dev [dir] [--stdio] [--debug]\n"
+    "    --debug  Python pdb (without --stdio), Node or Bun inspector, Go Delve\n"
+    "  rutis-host status|watch [file|dir] [--json] [--pid number] [--timeout seconds]\n"
+    "  rutis-host call [--config file|dir] <service.method> [JSON ...] [--json] [--pid number] [--timeout seconds]\n"
 #ifdef RUTIS_PROJECT
     "  rutis-project dev [dir] --project [--stdio] (trusted local cpp/ tree)\n"
 #endif
@@ -124,7 +196,7 @@ Json invoke(Host& host, const std::string& target, const Json& args) {
 }
 
 int check(Host& host, const fs::path& file, bool strict, bool json) {
-    auto report = host.check(file);
+    auto report = host.check(file,strict);
     bool failed = false;
     for (auto& row : report) {
         auto id = row.at("id").get<std::string>();
@@ -143,6 +215,8 @@ int check(Host& host, const fs::path& file, bool strict, bool json) {
             failed=true;
         }
         if (strict && !row.at("warnings").empty()) failed=true;
+        if (!json) for (auto& warning : row.at("warnings"))
+            std::cerr<<"rutis-host: "<<(strict?"error: ":"warning: ")<<id<<" ("<<name<<"): "<<warning.text()<<'\n';
         row["result"] = result;
         if (!json) {
             std::cout << id << " (" << name << "): " << result << '\n';
@@ -289,10 +363,12 @@ void await_startup(Host& host, const std::string& target={}) {
     }
 }
 
-int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio, bool wait_ready,
-        const std::function<void()>& watch_native) {
+void install_signals() {
     std::signal(SIGINT, stop);
     std::signal(SIGTERM, stop);
+#if !defined(_WIN32) && !defined(__ftl_windows__)
+    launcher.install();
+#endif
 #if defined(SIGPIPE) && !defined(__ftl_windows__)
     // TLS may write an alert to a connection that has already gone away.
     std::signal(SIGPIPE,SIG_IGN);
@@ -310,6 +386,13 @@ int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio, bool
 #ifdef SIGUSR1
     std::signal(SIGUSR1, [](int) { reloading=1; });
 #endif
+#if defined(_WIN32) || defined(__ftl_windows__)
+    install_console();
+#endif
+}
+
+int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio, bool wait_ready,
+        const std::function<void()>& watch_native) {
     packages::Participant participant(file);
     host.enable_config_edits(!dev);
     host.load(file);
@@ -326,6 +409,7 @@ int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio, bool
         for (auto& [id,row] : previous.items()) if (!rows.contains(id)) std::cout << id << ": stopped" << std::endl;
         previous = std::move(rows);
     };
+    control::Server local(file,dev);
     Input input;
     Tickets tickets;
     auto files = watch ? watched(host,file,dev) : Stamps{};
@@ -354,10 +438,11 @@ int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio, bool
             participant.done();
             continue;
         }
+        bool busy=local.step(host);
         if (watch_native) {
             host.poll(0ms);
             watch_native();
-        } else host.poll(stdio ? 10ms : 100ms);
+        } else host.poll(busy ? 2ms : stdio ? 10ms : 50ms);
         std::string line;
         if (stdio && input.take(line)) {
 #ifdef RUTIS_PROJECT
@@ -400,13 +485,42 @@ int run(Host& host, const fs::path& file, bool watch, bool dev, bool stdio, bool
         }
         if (!stdio) show();
     }
-    finish(host);
     return 0;
 }
 } // namespace
 
 int main(int argc, char** argv) {
     try {
+        if (argc>1 && (std::string(argv[1])=="call" || std::string(argv[1])=="status" || std::string(argv[1])=="watch")
+            && std::find(argv+1,argv+argc,std::string("--help"))==argv+argc)
+            return control::query(std::vector<std::string>(argv+1,argv+argc));
+        if (argc>1 && std::string(argv[1])=="types" && !(argc==3 && std::string(argv[2])=="--help"))
+            return detail::types(std::vector<std::string>(argv+2,argv+argc));
+        if (argc>1 && std::string(argv[1])=="test" && !(argc==3 && std::string(argv[2])=="--help")) {
+            std::vector<std::string> options;
+            bool command=false,limit=false;
+            for (int i=2;i<argc;++i) {
+                std::string arg=argv[i];
+                if (arg=="--") command=true;
+                if (!command && (arg=="--shutdown-timeout" || arg.starts_with("--shutdown-timeout="))) {
+                    if (limit) throw std::runtime_error("duplicate shutdown timeout");
+                    limit=true;
+                    if (arg=="--shutdown-timeout" && ++i==argc) throw std::runtime_error("missing shutdown timeout");
+                    set_timeout(arg=="--shutdown-timeout"?argv[i]:arg.substr(arg.find('=')+1));
+                } else options.push_back(arg);
+            }
+            if (!limit) if (auto env=std::getenv("RUTIS_SHUTDOWN_TIMEOUT")) set_timeout(env);
+            install_signals();
+            Host host;
+            Shutdown shutdown(host);
+            try { detail::TestDriver::run(host,options,stopping); }
+            catch (...) {
+                int result=shutdown.finish();
+                if (stopping) return result;
+                throw;
+            }
+            return shutdown.finish();
+        }
         std::vector<std::string> args;
         Names flags;
         std::string timeout;
@@ -430,20 +544,22 @@ int main(int argc, char** argv) {
             else if (auto env=std::getenv("RUTIS_SHUTDOWN_TIMEOUT")) set_timeout(env);
         }
         else if (mode=="check") allowed = {"--strict","--json"};
+        if (dev) allowed.insert("--debug");
         std::vector<Plugin> plugins;
 #ifdef RUTIS_PROJECT
         if (dev) allowed.insert("--project");
 #endif
-#ifdef RUTIS_RESIDENT
-        std::unique_ptr<resident::SourceWatch> native;
-        if (dev && flags.contains("--resident")) {
-            allowed.insert("--resident");
-            native=std::make_unique<resident::SourceWatch>();
-            plugins.push_back(native->plugin());
-        }
-#endif
         for (auto& flag : flags) if (!allowed.contains(flag)) throw std::runtime_error("unknown option " + flag);
+        if (mode=="run" || dev) install_signals();
+#ifdef RUTIS_EMBEDDED_PACKAGES
+        RuntimeRegistry registry;
+        add_embedded_packages(registry);
+        Host host(std::move(plugins),std::move(registry));
+#else
         Host host(std::move(plugins));
+#endif
+        if (dev && flags.contains("--debug"))
+            host.set_runtime_policy(detail::debug_policy(flags.contains("--stdio")));
         if (mode=="invoke" && args.size()>=3 && args.size()<=4) {
             fs::path config=args.size()==4 ? args[3] : "rutis.json";
             packages::Participant barrier(config,true);
@@ -456,9 +572,20 @@ int main(int argc, char** argv) {
         }
         if (args.size()>2) throw std::runtime_error(usage);
         fs::path file = args.size()==2 ? args[1] : (dev ? "." : "rutis.json");
+        if ((mode=="run" || mode=="check") && fs::is_directory(file)) file/="rutis.json";
         if (dev && fs::is_directory(file)) file /= fs::exists(file/"rutis.dev.json") ||
             (!fs::exists(file/"rutis.json") && !fs::exists(file/".rutis-upgrade"))
             ? "rutis.dev.json" : "rutis.json";
+        if (mode=="compose" && args.size()==2) {
+            std::ifstream in(file);
+            if (!in) throw std::runtime_error("cannot open patch layers");
+            std::cout<<compose_patches(Json::parse(in)).dump(2)<<'\n';
+            return 0;
+        }
+        if (mode=="normalize") {
+            std::cout<<Host::normalize(file).dump(2)<<'\n';
+            return 0;
+        }
         if (mode=="check") {
             packages::Participant barrier(file,true);
             return check(host,file,flags.contains("--strict"),flags.contains("--json"));
@@ -470,16 +597,17 @@ int main(int argc, char** argv) {
             watch_native=rutis_project_tick;
         }
 #endif
-#ifdef RUTIS_RESIDENT
-        if (native) {
-            native->attach(host,file,flags.contains("--stdio"));
-            watch_native=[&] { native->poll(host); };
-        }
-#endif
         if (mode=="run" || dev) {
-            try { return run(host,file,dev || flags.contains("--watch-config"),dev,
-                             flags.contains("--stdio"),flags.contains("--wait-ready"),watch_native); }
-            catch (...) { finish(host); throw; }
+            Shutdown shutdown(host);
+            try {
+                run(host,file,dev || flags.contains("--watch-config"),dev,
+                    flags.contains("--stdio"),flags.contains("--wait-ready"),watch_native);
+            } catch (...) {
+                int code=shutdown.finish();
+                if (stopping) return code;
+                throw;
+            }
+            return shutdown.finish();
         }
         throw std::runtime_error(usage);
     } catch (const RuntimeEnded& e) {

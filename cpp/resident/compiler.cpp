@@ -26,31 +26,22 @@ static bool rx(void* p) {
 }
 extern "C" __attribute__((import_module("*"),import_name("rutis_entry")))
 long long invoke(void*,int,int,int,int);
-struct KernelCode final : Transform {
+struct KernelCode final : ModuleImage {
     void* entry=nullptr;
-    size_t bytes=0, literals=0;
+    size_t bytes=0;
     KernelCode()=default;
     KernelCode(const KernelCode&)=delete;
     ~KernelCode() override {
         if (entry && munmap(entry,bytes)!=0) std::abort();
     }
-    int eval(int x,int state) const override {
-        return int(invoke(entry,x,state,0,0));
-    }
-    std::string suffix() const override {
-        // Never hand a pointer into an image to a service. Copy only strings
-        // inside the literal section before the old image can be retired.
-        auto offset = uintptr_t(invoke(entry,0,0,0,0)) - uintptr_t(entry);
-        if (offset<literals || offset>=bytes) throw std::runtime_error("expected literal suffix");
-        auto start = static_cast<const char*>(entry)+offset;
-        auto end = static_cast<const char*>(std::memchr(start,0,bytes-offset));
-        if (!end) throw std::runtime_error("unterminated suffix");
-        return std::string(start,end);
+    void apply(void* frame) const override {
+        auto ptr=reinterpret_cast<unsigned long long>(frame);
+        if (invoke(entry,int(ptr),int(ptr>>32),0,0)!=1)
+            throw std::runtime_error("bad module entry");
     }
     void finalize() {
         using namespace Ftl::Backend;
         bytes = rutis_text.size();
-        literals = rutis_literals;
         if (!bytes || !rutis_links) throw std::runtime_error("empty-function");
         void* code=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
         if (code==MAP_FAILED) throw std::runtime_error("allocation-failed");
@@ -79,23 +70,15 @@ void reset(){
     Backend::rutis_links=Backend::rutis_literals=0;
     arena().clear_session();
 }
-void build(const std::string& src, bool diagnostic, KernelCode& target) {
+void build(const std::string& src, KernelCode& target) {
     using namespace Ftl;
     struct Pass {
         Pass() {reset();}
         ~Pass() {reset();}
     } pass;
     Backend::rutis_source=src;
-    char driver[]="rutis",opt[]="-O2";
-#ifdef RUTIS_CPP_ENGINE
-    opt[2]='0';
-#endif
-#ifdef RUTIS_CPP_ENGINE
-    char service[]="plugin.cpp", message[]="unavailable.cpp";
-#else
-    char service[]="transform.cpp", message[]="unavailable.cpp";
-#endif
-    char* args[]={driver,opt,diagnostic ? message : service,nullptr};
+    char driver[]="rutis", opt[]="-O0", service[]="plugin.cpp";
+    char* args[]={driver,opt,service,nullptr};
     set_jobs(1);
     Options o=parse_args(3,args);
     o.reactor=true;
@@ -107,15 +90,15 @@ void build(const std::string& src, bool diagnostic, KernelCode& target) {
 } // namespace
 
 // FTLC has process-wide mutable state. One worker owns all its sessions.
-// The owner publishes transforms. Calls pin their executable image.
+// The owner publishes modules. Calls pin their executable image.
 struct Compiler::Worker {
     inline static std::atomic<bool> claimed{false};
     std::thread thread;
     std::mutex mu;
     std::condition_variable wake;
     std::string input, error;
-    std::unique_ptr<Transform> result;
-    bool pending=false, closing=false, diagnostic=false;
+    std::unique_ptr<ModuleImage> result;
+    bool pending=false, closing=false;
 
     Worker() {
         if (claimed.exchange(true)) throw std::logic_error("one compiler per process");
@@ -139,7 +122,7 @@ struct Compiler::Worker {
             if (w.closing) return 0;
             try {
                 auto code=std::make_unique<KernelCode>();
-                build(w.input,w.diagnostic,*code);
+                build(w.input,*code);
                 w.result=std::move(code);
             } catch (const std::exception& e) { w.error=e.what(); }
             w.pending=false;
@@ -150,27 +133,10 @@ struct Compiler::Worker {
 
 Compiler::Compiler() = default;
 Compiler::~Compiler() = default;
-std::unique_ptr<Transform> Compiler::compile(const std::string& source, bool diagnostic) {
-    auto unit=source+(diagnostic ? R"cpp(
-extern "C" __attribute__((export_name("rutis_entry")))
-long long rutis_apply(int,int,int,int) {
-    static_assert(__is_same(decltype(unavailable),const char*()), "expected const char* unavailable()");
-    return reinterpret_cast<long long>(unavailable());
-}
-)cpp" : R"cpp(
-extern "C" __attribute__((export_name("rutis_entry")))
-long long rutis_apply(int x,int state,int,int) {
-    static_assert(__is_same(decltype(transform),int(int,int)), "expected int transform(int,int)");
-    return transform(x,state);
-}
-)cpp");
-    return module(unit,diagnostic);
-}
-std::unique_ptr<Transform> Compiler::module(const std::string& source,bool diagnostic) {
+std::unique_ptr<ModuleImage> Compiler::module(const std::string& source) {
     if (!worker) worker=std::make_unique<Worker>();
     auto& w=*worker;
     std::unique_lock<std::mutex> lock(w.mu);
-    w.diagnostic=diagnostic;
     w.input=source;
     w.error.clear();
     w.pending=true;

@@ -1,0 +1,110 @@
+"""The release check is read-only and requires real cross-platform evidence."""
+from copy import deepcopy
+import hashlib
+from itertools import product
+import json
+from tempfile import TemporaryDirectory
+from pathlib import Path
+import sys
+import unittest
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import release_check as gate
+
+HOST = "a"*64
+LIB = "b"*64
+PLUGIN = "c"*64
+
+
+class ReviewTests(unittest.TestCase):
+    def test_decisions_cannot_be_skipped(self):
+        book = gate.audit.load()
+        review = gate.read(gate.REVIEW)
+        self.assertEqual(set(map(int,review["p0"])), set(gate.P0))
+        for key in review["p0"]:
+            for value in (None,"approved","https://example.invalid/"):
+                entry = deepcopy(review)
+                entry["p0"][key] = value
+                self.assertTrue(any(s.startswith("P0 reviews") and key in s for s in gate.decisions(book,entry)))
+        changes = [item for item in book["core"] if item.get("difference")]
+        self.assertTrue(changes)
+        for item in changes:
+            item["approval"] = ""
+            self.assertTrue(any(item["id"] in s for s in gate.decisions(book,review)))
+
+    def test_package_must_match_both_tested_binaries(self):
+        pair = {"rutis-host.exe":HOST,"rutis_ffi.dll":LIB}
+        trial = dict(system=dict(os="win32",arch="AMD64"), state="complete", removed=True,
+                     host={"loaded":["module"], "children":{"python":1}}, values=[42,43,43,44,44],
+                     no_children=True, rust_tools_on_path=False, rust_plugin_restarted=False,
+                     embedding_cycles=2,rust_plugin=PLUGIN)
+        trial.update({key:dict(sha256=value,dependencies=["foo"]) for key,value in pair.items()})
+        check = lambda data: gate.check_install("windows-x64",pair,data)
+        self.assertEqual(check(trial),HOST)
+        for key in pair:
+            broken = deepcopy(trial)
+            broken[key]["sha256"] = "d"*64
+            self.assertRaises(ValueError,check,broken)
+        for key, value in (("values",[42,43,44]),("removed",False),("state","incomplete"),
+                           ("rust_tools_on_path",True),("embedding_cycles",1),("host",dict(loaded=[]))):
+            self.assertRaises(ValueError,check,{**trial,key:value})
+        self.assertRaises(ValueError,gate.check_install,"linux-arm64",pair,trial)
+
+    def test_bindings_must_use_the_released_image_and_clean_up(self):
+        trial = dict(state="complete",all_clients=True,pinned_kotlin=True,library=LIB,
+                     clients={k:dict(cycles=2,children=2,cleanups=4,survivors=0) for k in gate.CLIENTS})
+        images = {"rutis-host":HOST,"librutis_ffi.so":LIB}
+        gate.check_bindings(images,trial)
+        for bad in (dict(library=HOST), dict(pinned_kotlin=False), dict(clients={}), dict(state="failed")):
+            self.assertRaises(ValueError,gate.check_bindings,images,{**trial,**bad})
+        trial["clients"]["bun"]["survivors"] = 1
+        self.assertRaises(ValueError,gate.check_bindings,images,trial)
+
+    def test_grid_requires_the_raw_ordered_results(self):
+        images = {"rutis-host":HOST,"rutis-event-world":LIB}
+        events = gate.audit.matrix()
+        actors = gate.CLIENTS | {"node-leaf"}
+        counts = {}
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for x,y in product(sorted(actors), repeat=2):
+                expected = [it["case"] for it in events["CASES"] if events["applicable"](it,x,y,True)]
+                record = dict(x=x,y=y,peer=True,passed=expected,placement="as written",
+                              sha256=hashlib.sha256(events["SPEC"].read_bytes()).hexdigest())
+                receipt = folder/f"{x}-{y}.json"
+                receipt.write_text(json.dumps(record),encoding="utf8")
+                counts[x+"-"+y] = len(expected)
+            index = dict(state="passed",full_grid=True,failed=[],uncovered=[],binaries=images,
+                         executions=sum(counts.values()),counts=counts)
+            (folder/"summary.json").write_text(json.dumps(index),encoding="utf8")
+            gate.check_grid(images,folder)
+            self.assertRaises(ValueError,gate.check_grid,{**images,"rutis-host":PLUGIN},folder)
+            for changed in (dict(passed=record["passed"][:-1]),dict(peer=False),dict(sha256=HOST)):
+                receipt.write_text(json.dumps({**record,**changed}),encoding="utf8")
+                self.assertRaises(ValueError,gate.check_grid,images,folder)
+
+    def test_short_or_leaking_soak(self):
+        fields = "leases slots sessions wire_rows wire_calls wire_pending listeners references waits"
+        test = dict(state="complete",rounds=1000,releases=2001,host_exe=HOST,handles=[5,6],
+                    final={k:0 for k in fields.split()})
+        gate.check_soak(HOST,test)
+        for key, value in (("rounds",999),("releases",2000),("host_exe",LIB),("handles",[5,120]),
+                           ("final",{**test["final"],"leases":1})):
+            self.assertRaises(ValueError,gate.check_soak,HOST,{**test,key:value})
+
+    def test_cold_rollback_and_unmodified_locks_required(self):
+        steps = {k:dict(value=42,starts=1,cleanups=1) for k in ("legacy","candidate","rollback")}
+        steps.update(rejected={"exit":1},offline=dict(value=42,starts=2,cleanups=2))
+        drill = dict(state="complete",host_exe=HOST,legacy_exe=LIB,rust_plugin=PLUGIN,steps=steps,
+                     hot_value=43,original_unchanged=True,frozen_lock="d"*64,
+                     npm_integrity={"node_modules/semver":"verified"},
+                     original={k:"e"*64 for k in ("rutis.json","plugins/balance","plugins/uv.lock","package-lock.json")})
+        gate.check_rollback(HOST,PLUGIN,drill)
+        for key,value in (("original_unchanged",False),("legacy_exe",HOST),("rust_plugin",None),
+                          ("steps",{**steps,"rejected":{"exit":0}}),("npm_integrity",{})):
+            self.assertRaises(ValueError,gate.check_rollback,HOST,PLUGIN,{**drill,key:value})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,52 +1,56 @@
-# C++ 回归证据
+# C++ 候选版本验收
 
-[English](guarantees.en.md) · [原版登记表](../../docs/guarantees.md) · [性能实测](framework.md)
+[English](guarantees.en.md) · [原版承诺](../../docs/guarantees.md) · [机读登记表](../../docs/guarantees.json)
 
-在仓库根目录运行 `python -B cpp/build_ftlc.py --test`。每行给出测试文件和可搜索的定位词。运行器检查中英文表格是否跟随原版编号，缺少 SDK 时以测试输出的跳过提示为准。登记表包含 41 条框架承诺，另有一条 SDK 定时器承诺。两条远端承诺由 [remote.py](../tests/remote.py) 覆盖。使用真实进程和回环网络，设备应用用协议客户端模拟。
+在完整检出中运行 `node tools/check-guarantees.mjs --self-test` 核对登记表。修改 [机读登记表](../../docs/guarantees.json) 后用 `--write` 生成两种语言的统计和以下对应表。登记表中的已验证和部分验证描述原版。
 
-每行只说明验证过的行为。原版覆盖的全部竞态、历史二进制组合、Cordis Promise、远端路径、各 SDK 和操作系统仍需分开验证。原生事件循环由所有者线程驱动。其他线程可在 apply 期间发出取消，忽略令牌的回调会推迟卸载。这里不涉及 Rust ABI。
+先在构建目录启用测试并完成编译，然后执行 `python -B cpp/acceptance.py build --tier full --all`。默认的 `pr` 组合只跑较小的集合。查看构建目录下 `evidence-full/report.json`、`tests.xml`、`run.log` 和 `inventory.json`。缺测试、断言关闭、跳过、少任何一条完成记录都会阻止对应场景通过。未选中的测试会列为待证。每项承诺都要求在相应平台独立重跑。事件例子沿用原版文件指定的位置，尚未覆盖所有语言的两两组合。
 
-| 承诺 | 测试与定位词 | 回归场景 |
-| --- | --- | --- |
-| `core/D6` | [promises.cpp](../tests/promises.cpp) · `lifecycle` | 提前释放、并发等待同一错误、重启后重新计数 |
-| `core/D7` | [promises.cpp](../tests/promises.cpp) · `concurrent_unload` | apply 期间跨线程取消，并发释放共享清理结果，退出后逆序清理 |
-| `core/D14` | [core.cpp](../tests/core.cpp) · `lifecycle` | 撤换依赖时使用者先停，无关行继续运行 |
-| `core/D21` | [architecture.cpp](../tests/architecture.cpp) · `scopes` | 限定标签与服务代次，另测嵌套回退 |
-| `core/D22` | [core.cpp](../tests/core.cpp) · `lifecycle` | 缺依赖时等待，补齐后启动 |
-| `core/D28` | [promises.cpp](../tests/promises.cpp) · `lifecycle` | 同一资源归属当前代，提前释放后卸载不重复调用 |
-| `core/D30` | [core.cpp](../tests/core.cpp) · `lifecycle` | apply 失败撤回发布，清理抛错被记录 |
-| `core/D32` | [promises.cpp](../tests/promises.cpp) · `lifecycle` | 验证失败不取消旧代，另测运行时配置 schema |
-| `core/features.errors` | [promises.cpp](../tests/promises.cpp) · `lifecycle` | 丢弃观察句柄后仍执行重启和更新 |
-| `core/typed.lost-dependency-pending` | [promises.cpp](../tests/promises.cpp) · `lost` | 门控通过后服务消失，等待重发 |
-| `events/lifecycle` | [instances.cpp](../tests/instances.cpp) · `hold` | 异步监听器在卸载时取消并执行 finally |
-| `boundary/5.6` | [promises.cpp](../tests/promises.cpp) · `protocol` | 同步等待拒绝路径，未穷举 Cordis Promise 行为 |
-| `boundary/5.8` | [promises.cpp](../tests/promises.cpp) · `protocol` | 显式超时发送取消并接受迟到确认 |
-| `events/hub-dispatch` | [instances.cpp](../tests/instances.cpp) · `from-python` | 宿主与 Python 双向分发 |
-| `events/hub-flat` | [instances.cpp](../tests/instances.cpp) · `flat` | 跨两个实例按事件名投递 |
-| `events/hub-lifecycle` | [instances.cpp](../tests/instances.cpp) · `counter-value` | 关闭后无旧监听器 |
-| `events/hub-bail` | [instances.cpp](../tests/instances.cpp) · `AsyncListener` | 异步监听器提前拒绝，原生测试同步短路 |
-| `events/hub-errors` | [promises.cpp](../tests/promises.cpp) · `ordered errors` | 并行错误图按注册顺序，emit 出错后仍可分发 |
-| `events/mode-catalog` | [framework.py](../tests/framework.py) · `strict` | 非法模式、策略、保留名拒绝，另测调用时不匹配 |
-| `events/node-links` | [remote.py](../tests/remote.py) · `node_links` | 节点事件、重载与断开 |
-| `events/one-bus` | [promises.cpp](../tests/promises.cpp) · `events` | 五种模式、前插、撤回，另有跨进程过滤 |
-| `events/old-peer-refused` | [architecture.cpp](../tests/architecture.cpp) · `transport` | 协议 4 握手拒绝 |
-| `instance/subtrees.5` | [instances.cpp](../tests/instances.cpp) · `again` | 常驻同级行旁反复开关并检查行和进程数 |
-| `bridge/in-flight-call-fails-once` | [promises.cpp](../tests/promises.cpp) · `dead.sent` | 中途断开，无自动重放 |
-| `bridge/no-call-on-a-dead-session` | [promises.cpp](../tests/promises.cpp) · `disconnected` | 已断开会话拒绝再次发送 |
-| `bridge/grant-rollback` | [promises.cpp](../tests/promises.cpp) · `unsupported` | 编码晚项失败撤销本批两次授权，保留先前授权 |
-| `bridge/spawned-processes-own-channel` | [framework.py](../tests/framework.py) · `processes` | 两个宿主和独立 PID，杀死一个不影响另一个 |
-| `bridge/sync-wait-cycle-refused` | [promises.cpp](../tests/promises.cpp) · `WaitGraph` | 跨三个运行时的栈等待环，同链回调合法 |
-| `loader/edit-dry-run-first` | [instances.cpp](../tests/instances.cpp) · `move_to` | 八类嵌套行操作、越界父组、重名、只读层 |
-| `loader/apply-failure-rolls-back` | [architecture.cpp](../tests/architecture.cpp) · `transaction` | 构造或提交失败恢复旧实例和服务 |
-| `loader/rows-gate-on-services` | [instances.cpp](../tests/instances.cpp) · `native-type` | 本地类型名豁免，未注册共享名等待 |
-| `loader/services-by-name` | [host.py](../tests/host.py) · `reader.now` | Python、Node、Go 按名调用，另有 C++ 嵌入 |
-| `loader/row-unload-leaves-nothing` | [host.py](../tests/host.py) · `manager.remove` | 删除后服务与落盘行消失 |
-| `loader/reload-all-or-nothing` | [versions.cpp](../tests/versions.cpp) · `version1` | 版本切换、失败回滚与外部文件冲突 |
-| `loader/instance-edits-all-or-none` | [instances.cpp](../tests/instances.cpp) · `second instance rejected` | 第二个候选失败时两份旧状态和磁盘原文保留 |
-| `loader/instance-close-leaves-nothing` | [instances.cpp](../tests/instances.cpp) · `cascade close` | 关闭父实例连带清理子实例，兄弟独立存活 |
-| `loader/remote-runtime-lease` | [remote.py](../tests/remote.py) · `runtime_lease` | Python 运行时、接管与断开 |
-| `host/stop-on-signal` | [framework.py](../tests/framework.py) · `CTRL_BREAK_EVENT` | Ctrl-Break 清理一次，阻塞时超时退出 2 |
-| `host/killed-host-leaves-no-runtimes` | [framework.py](../tests/framework.py) · `gone` | 强杀本测试启动的宿主并等待 Python 退出 |
-| `host/dev-failed-reload-keeps-old` | [framework.py](../tests/framework.py) · `syntax error here` | Python 导入失败保旧，修复后生效 |
-| `host/reload-config` | [framework.py](../tests/framework.py) · `runtimes` | 身份、格式和运行时需重启的变更拒绝，另测自动监听 |
-| `sdk/managed-timers` | [promises.cpp](../tests/promises.cpp) · `timers` | 额外检查原生一次性、周期、自取消和异常隔离 |
+下表给出可执行场景和测试源码。它不代表已有某个平台的发布证明。服务升级后保留旧实例的三处差异仍要复核。没有外部设备的测试记录时，回环链路不能充当移动端验收。
+
+<!-- generated from docs/guarantees.json -->
+
+| 承诺 | 场景 | CTest 测试组 | 复核 |
+| --- | --- | --- | --- |
+| `core/D6` | 清理恰好一次与共享结果 | [promises](../tests/promises.cpp) · [native-async](../tests/async.cpp) · [lifetime](../tests/lifetime.cpp) | [#1529](https://github.com/arcships/rutis/issues/1529) |
+| `core/D7` | 卸载、取消与终态顺序 | [native-async](../tests/async.cpp) · [lifetime](../tests/lifetime.cpp) · [promises](../tests/promises.cpp) · [stop-signals](../tests/signals.py) | [#1529](https://github.com/arcships/rutis/issues/1529) |
+| `core/D14` | 按依赖先停消费者再停提供者 | [core](../tests/core.cpp) · [lifetime](../tests/lifetime.cpp) · [subtrees](../tests/subtrees.cpp) | [#1529](https://github.com/arcships/rutis/issues/1529) |
+| `core/D21` | 注册代次与作用域隔离 | [architecture](../tests/architecture.cpp) · [subtrees](../tests/subtrees.cpp) · [policy](../tests/policy.cpp) | [#1552](https://github.com/arcships/rutis/issues/1552) |
+| `core/D22` | 依赖未就绪先等待 | [core](../tests/core.cpp) · [promises](../tests/promises.cpp) · [lifetime](../tests/lifetime.cpp) | [#1552](https://github.com/arcships/rutis/issues/1552) |
+| `core/D28` | 上下文资源归属 | [promises](../tests/promises.cpp) · [instances](../tests/instances.cpp) · [subtrees](../tests/subtrees.cpp) · [policy](../tests/policy.cpp) | [#1529](https://github.com/arcships/rutis/issues/1529) |
+| `core/D30` | 异常隔离和错误归属 | [core](../tests/core.cpp) · [promises](../tests/promises.cpp) · [native-async](../tests/async.cpp) · [events-python-python](../tests/event_matrix.py) · [row-errors](../tests/row_errors.py) | [#1529](https://github.com/arcships/rutis/issues/1529) |
+| `core/D32` | 配置更新先验证后切换 | [promises](../tests/promises.cpp) · [native-async](../tests/async.cpp) · [configuration-api](../tests/configuration.cpp) · [versions](../tests/versions.cpp) | [#1536](https://github.com/arcships/rutis/issues/1536) |
+| `core/features.errors` | 放弃等待不取消更新 | [promises](../tests/promises.cpp) · [native-async](../tests/async.cpp) | [#1552](https://github.com/arcships/rutis/issues/1552) |
+| `core/typed.lost-dependency-pending` | 必需依赖在读取前失效 | [lifetime](../tests/lifetime.cpp) · [promises](../tests/promises.cpp) | [#1530](https://github.com/arcships/rutis/issues/1530) |
+| `events/lifecycle` | 监听器随根和子树退出 | [instances](../tests/instances.cpp) · [promises](../tests/promises.cpp) · [event-frames](../tests/event_frames.py) · [events-python-python](../tests/event_matrix.py) | [#1532](https://github.com/arcships/rutis/issues/1532) |
+| `boundary/5.6` | 同步入口不得等待异步推进 | [cordis](../tests/cordis.py) · [cordis-three](../tests/cordis.py) | [#1531](https://github.com/arcships/rutis/issues/1531) |
+| `boundary/5.8` | 事件循环、取消和错误边界 | [lifetime](../tests/lifetime.cpp) · [cordis](../tests/cordis.py) · [row-errors](../tests/row_errors.py) · [promises](../tests/promises.cpp) | [#1531](https://github.com/arcships/rutis/issues/1531) |
+| `events/hub-dispatch` | 宿主与运行时双向分发 | [instances](../tests/instances.cpp) · [events-node-python](../tests/event_matrix.py) · [events-python-python](../tests/event_matrix.py) · [events-node-leaf-node](../tests/event_matrix.py) | [#1532](https://github.com/arcships/rutis/issues/1532) |
+| `events/hub-flat` | 跨作用域按名投递 | [instances](../tests/instances.cpp) · [events-python-python](../tests/event_matrix.py) · [subtrees](../tests/subtrees.cpp) | [#1552](https://github.com/arcships/rutis/issues/1552) |
+| `events/hub-lifecycle` | 卸载时撤销及帧顺序 | [event-frames](../tests/event_frames.py) · [instances](../tests/instances.cpp) · [events-python-python](../tests/event_matrix.py) | [#1532](https://github.com/arcships/rutis/issues/1532) |
+| `events/hub-bail` | bail 始终同步 | [events-python-python](../tests/event_matrix.py) · [events-node-python](../tests/event_matrix.py) · [events-python-node-leaf](../tests/event_matrix.py) | [#1533](https://github.com/arcships/rutis/issues/1533) |
+| `events/hub-errors` | 聚合错误与单次失败隔离 | [promises](../tests/promises.cpp) · [protocol-values](../tests/protocol_values.cpp) · [wire-node](../tests/wire_values.py) · [events-python-python](../tests/event_matrix.py) · [events-node-python](../tests/event_matrix.py) | [#1533](https://github.com/arcships/rutis/issues/1533) |
+| `events/mode-catalog` | 事件目录与插件声明 | [framework](../tests/framework.py) · [event-frames](../tests/event_frames.py) · [cordis](../tests/cordis.py) | [#1533](https://github.com/arcships/rutis/issues/1533) |
+| `events/node-links` | 节点监听器跨代宣告 | [node-faults](../tests/node_faults.py) · [remote](../tests/remote.py) · [events-python-python](../tests/event_matrix.py) | [#1534](https://github.com/arcships/rutis/issues/1534) |
+| `events/one-bus` | 所有语言共用一套事件行为 | [instances](../tests/instances.cpp) · [event-frames](../tests/event_frames.py) · [events-python-python](../tests/event_matrix.py) · [events-node-python](../tests/event_matrix.py) · [events-python-node-leaf](../tests/event_matrix.py) · [events-node-leaf-node](../tests/event_matrix.py) · [events-go-python](../tests/event_matrix.py) · [events-bun-python](../tests/event_matrix.py) | [#1533](https://github.com/arcships/rutis/issues/1533) |
+| `events/old-peer-refused` | 旧端一次明确拒绝 | [node-faults](../tests/node_faults.py) · [architecture](../tests/architecture.cpp) · [channels](../tests/channels.cpp) | [#1534](https://github.com/arcships/rutis/issues/1534) |
+| `instance/subtrees.5` | 长寿命根下子树无残留 | [session-soak](../tests/session_soak.py) · [subtrees](../tests/subtrees.cpp) · [instances](../tests/instances.cpp) | [#1538](https://github.com/arcships/rutis/issues/1538) |
+| `bridge/in-flight-call-fails-once` | 断线在途调用只失败一次 | [node-faults](../tests/node_faults.py) · [runtime-takeover](../tests/runtime_takeover.py) · [channels](../tests/channels.cpp) | [#1534](https://github.com/arcships/rutis/issues/1534) |
+| `bridge/no-call-on-a-dead-session` | 旧会话引用永久失效 | [node-faults](../tests/node_faults.py) · [promises](../tests/promises.cpp) · [channels](../tests/channels.cpp) | [#1534](https://github.com/arcships/rutis/issues/1534) |
+| `bridge/grant-rollback` | 失败编码撤销本批授权 | [protocol-values](../tests/protocol_values.cpp) · [promises](../tests/promises.cpp) · [wire-python](../tests/wire_values.py) · [wire-node](../tests/wire_values.py) · [wire-go](../tests/wire_values.py) | [#1552](https://github.com/arcships/rutis/issues/1552) |
+| `bridge/spawned-processes-own-channel` | 各进程只持有自己的通道 | [process-python](../tests/process_tree.py) · [process-node](../tests/process_tree.py) · [process-go](../tests/process_tree.py) | [#1539](https://github.com/arcships/rutis/issues/1539) |
+| `bridge/sync-wait-cycle-refused` | 同步等待环识别与误拒控制 | [promises](../tests/promises.cpp) · [native-async](../tests/async.cpp) · [cordis](../tests/cordis.py) · [cordis-three](../tests/cordis.py) | [#1531](https://github.com/arcships/rutis/issues/1531) |
+| `loader/edit-dry-run-first` | 编辑先预检再写盘 | [configuration-api](../tests/configuration.cpp) · [configuration](../tests/configuration.py) · [instances](../tests/instances.cpp) · [patches](../tests/patches.py) | [#1536](https://github.com/arcships/rutis/issues/1536) |
+| `loader/apply-failure-rolls-back` | 应用失败恢复可编辑层 | [versions](../tests/versions.cpp) · [subtrees](../tests/subtrees.cpp) · [configuration-api](../tests/configuration.cpp) | [#1536](https://github.com/arcships/rutis/issues/1536) · 差异待决 |
+| `loader/rows-gate-on-services` | 全部依赖就绪后才装载行 | [core](../tests/core.cpp) · [providers](../tests/providers.py) · [policy](../tests/policy.cpp) · [lifetime](../tests/lifetime.cpp) | [#1540](https://github.com/arcships/rutis/issues/1540) |
+| `loader/services-by-name` | 按服务名替换提供者 | [providers](../tests/providers.py) · [wire-python](../tests/wire_values.py) · [wire-node](../tests/wire_values.py) · [wire-go](../tests/wire_values.py) | [#1540](https://github.com/arcships/rutis/issues/1540) |
+| `loader/row-unload-leaves-nothing` | 行卸载释放全部资源 | [policy](../tests/policy.cpp) · [session-soak](../tests/session_soak.py) · [event-frames](../tests/event_frames.py) · [channels](../tests/channels.cpp) · [runtime-takeover](../tests/runtime_takeover.py) | [#1530](https://github.com/arcships/rutis/issues/1530) |
+| `loader/reload-all-or-nothing` | 模块级重载与失败恢复 | [versions](../tests/versions.cpp) · [reload-py](../tests/reload.py) · [reload-node](../tests/reload.py) · [reload-bun](../tests/reload.py) · [reload-go](../tests/reload.py) | [#1537](https://github.com/arcships/rutis/issues/1537) · 差异待决 |
+| `loader/instance-edits-all-or-none` | 全部实例修改全成或全退 | [instances](../tests/instances.cpp) · [configuration-api](../tests/configuration.cpp) · [subtrees](../tests/subtrees.cpp) | [#1538](https://github.com/arcships/rutis/issues/1538) |
+| `loader/instance-close-leaves-nothing` | 关闭实例清空整棵子树 | [subtrees](../tests/subtrees.cpp) · [session-soak](../tests/session_soak.py) · [instances](../tests/instances.cpp) · [policy](../tests/policy.cpp) · [late-node](../tests/late_exports.py) · [late-cordis](../tests/late_exports.py) · [late-go](../tests/late_exports.py) · [late-bun](../tests/late_exports.py) | [#1538](https://github.com/arcships/rutis/issues/1538) |
+| `loader/remote-runtime-lease` | 远程独占租约与接管 | [runtime-takeover](../tests/runtime_takeover.py) · [remote](../tests/remote.py) | [#1534](https://github.com/arcships/rutis/issues/1534) |
+| `host/stop-on-signal` | 终止信号与正常退出 | [stop-signals](../tests/signals.py) · [framework](../tests/framework.py) | [#1539](https://github.com/arcships/rutis/issues/1539) |
+| `host/killed-host-leaves-no-runtimes` | 强杀后子进程不残留 | [process-python](../tests/process_tree.py) · [process-node](../tests/process_tree.py) · [process-go](../tests/process_tree.py) · [framework](../tests/framework.py) | [#1539](https://github.com/arcships/rutis/issues/1539) |
+| `host/dev-failed-reload-keeps-old` | 开发重载失败保留可用版本 | [versions](../tests/versions.cpp) · [reload-py](../tests/reload.py) · [reload-node](../tests/reload.py) · [reload-bun](../tests/reload.py) · [reload-go](../tests/reload.py) | [#1537](https://github.com/arcships/rutis/issues/1537) · 差异待决 |
+| `host/reload-config` | 重读配置全成或全退 | [configuration](../tests/configuration.py) · [versions](../tests/versions.cpp) · [reload-py](../tests/reload.py) · [stop-signals](../tests/signals.py) | [#1537](https://github.com/arcships/rutis/issues/1537) |
+| `sdk/managed-timers` | 托管定时器的取消与异步顺序 | [promises](../tests/promises.cpp) · [managed-py](../tests/managed.py) · [managed-node](../tests/managed.py) · [managed-bun](../tests/managed.py) | [#1541](https://github.com/arcships/rutis/issues/1541) |

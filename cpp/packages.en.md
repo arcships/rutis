@@ -2,9 +2,9 @@
 
 [中文](packages.md)
 
-The [Rust guide](rust.en.md) covers authoring, building, publishing and consuming both in-process `rust-native` and process-isolated `rust` packages. Consumers need no Rust tools. Rust, C++ and Python share dependency resolution, locks, updates and deployment commands.
+The [Rust guide](rust.en.md) covers authoring, building, publishing and consuming both in-process `rust-native` and process-isolated `rust` packages. Consumers need no Rust tools. Rust, C++, Python, Node, Bun, Go and Swift share dependency resolution, locks, updates and deployment commands.
 
-Extract the Windows SDK and open PowerShell there. Development commands use the Python 3.12+ standard library. Save the SDK path before changing directories. For a checkout, build with `python -B cpp/build_ftlc.py --release` and use `cpp/rutis.ps1`. CMake installs the same launcher, or use `./rutis` on Unix. Set `RUTIS_HOST` to select the executable.
+Extract the Windows SDK and open PowerShell there. The launcher uses Python 3.12+. Additional tools depend on the selected source and adapter. Save the SDK path before changing directories. For a checkout, build with `python -B cpp/build_ftlc.py --release` and use `cpp/rutis.ps1`. CMake installs the same launcher, or use `./rutis` on Unix. Set `RUTIS_HOST` to select the executable.
 
 ## Create, develop and deploy an application
 
@@ -74,6 +74,42 @@ Each tests/*.json file gets a fresh host. Cases in one file share state and run 
 ]
 ```
 
+## Language packages
+
+Use `new NAME --kind LANG` for an independent package or `plugin NAME --lang LANG` in an app. Choose a host with the corresponding adapter enabled. Prepare the matching runtime on the target machine.
+
+| LANG | Author | Consumer |
+| --- | --- | --- |
+| cpp, py | C++ SDK or Python 3.12+ | FTLC or C++20 toolchain for source modules, Python for scripts |
+| node, bun | JavaScript, Node with npm for runner setup | Matching engine and locked runner dependencies |
+| go, swift | Build with Go or Swift and its SDK | Matching platform binary and any required shared libraries |
+| rust, rust-native | Build with Cargo and the Rust SDK | Matching executable or trusted library, no Cargo |
+
+From a fresh directory with the launcher and registry set as above, try
+
+```powershell
+& $r setup
+& $r new market
+& $r -C market plugin counter
+& $r new goreader --kind go --uses counter
+& $r -C goreader build goreader
+& $r -C goreader publish
+& $r -C market add 'goreader@^1.0.0'
+& $r -C market install --frozen
+& $r -C market invoke goreader.read
+& $r -C market upgrade goreader
+```
+
+The first call prints `1`. Omit `setup` for this Go-only consumer. Use it for the JavaScript runtime cache. `build NAME --locked` reuses the language lock. Use `build NAME` to admit dependency changes before publishing. Editing Go or Swift invalidates the binary. Build again before publishing. The dev watcher rebuilds changed local programs. Consuming a binary package and editing a Python or C++ plugin need no Rust build. Set `RUTIS_GO_SDK` or `RUTIS_SWIFT_SDK` to use a different SDK source tree. See [the installed SDK test](tests/language_packages.py).
+
+### Import an existing plugin
+
+Use an exact source with `add` or `upgrade`. Examples of accepted syntax are `npm:NAME@1.0.0`, `pypi:NAME@1.0.0`, `go:DOMAIN/OWNER/APP@v1.0.0`, `../plugin.tgz`, a relative wheel path, a package directory or an SDK executable. These must supply a Rutis plugin. Python packages need a `rutis.plugins` entry point. To expose ordinary library functions through a dedicated adapter, see [embedded packages](embedded.en.md).
+
+The first resolution needs npm, pip or Go as appropriate. npm scripts are disabled. Published Python dependencies require wheels. A local Python project can run its build backend in a temporary copy. Only use trusted inputs. Preserve the registry's `origins` directory for offline recovery. `install --frozen` checks the target, Python ABI when applicable, and snapshot digest. A missing or changed archive fails the install. `setup` prepares the Node runner separately. See [ecosystem](tests/ecosystem.py) and [Go module tests](tests/go_packages.py).
+
+For an older app with `installed.from`, run `& $r -C old migrate ../converted`. Choose an absent directory outside the original. Exact versions can come from the source, package-lock.json or uv.lock. Use repeated `--pin SOURCE@VERSION` for missing versions. Conflicts are errors. Inspect rutis.migration.json and run `verify`, `check` and an application smoke test there before switching. Keep the untouched directory, old executable, dependencies and separate backups of application data. See [the cutover procedure](../docs/design-cpp-transition-2026-12-31.en.md).
+
 ## Packages, modules and versions
 
 - Use `new name --kind cpp`, `--kind py` or `--kind headers` for standalone plugin or header packages. Names start with a lowercase letter and use lowercase letters, digits and underscores. C++ plugins have name/plugin.cpp and adjacent headers. Python plugins have name.py. Header packages export include. Write `#include <pkg/scale/step.hpp>` after installing scale. compile_flags.txt provides SDK and package paths to editors.
@@ -84,7 +120,7 @@ Each tests/*.json file gets a fresh host. Cases in one file share state and run 
 
 ## Upgrade failure and recovery
 
-Use matching SDK and host versions for `rutis update` and for `add` or `install` when replacing a locked dependency in an app. The upgrade **runs trusted plugin startup code** in a temporary project, including C++, Python and both Rust modes. The probe includes only deployable sources and dependencies. Resources available only in the original directory or a busy listening port can cause rejection. The installer runs no package installation scripts. Consuming prebuilt Rust packages needs no Cargo.
+Use matching SDK and host versions for `rutis update` and for `add` or `install` when replacing a locked dependency in an app. The upgrade **runs trusted plugin startup code** in a temporary project, including C++, Python and both Rust modes. The probe includes only deployable sources and dependencies. Resources available only in the original directory or a busy listening port can cause rejection. Rutis archives have no installation scripts. Consuming prebuilt Rust packages needs no Cargo.
 
 - With no host running, the startup probe must succeed. All local `rutis-host run` and `dev` processes using the same `rutis.json` must also accept the upgrade, including development hosts with a local `rutis.dev.json` override. Calls may wait briefly during activation. Each host migrates its own state.
 - A veto or a write failure before commit returns a nonzero exit code and restores bindings, transitive packages, configuration, manifest and lock without fetching old packages. The installer leaves user files and direct local source edits alone.
@@ -93,4 +129,4 @@ Use matching SDK and host versions for `rutis update` and for `add` or `install`
 
 ## Host extensions
 
-Install the CMake development library and use `find_package(rutis CONFIG REQUIRED)` with `rutis::rutis`. In `<rutis/extension.hpp>`, Extension groups version metadata, runtime adapters, native service plugins, event listeners and local services. Build with `HostBuilder{}.add(extension).build()`. Inject an executor with executor, and query enabled extensions with inspect. The builder rejects incompatible API majors, duplicate names and conflicting prefixes. This is a source interface. Use a consistent toolchain for all extensions and the host. See cpp/examples/extension in the repository.
+Install the CMake development library and use `find_package(rutis CONFIG REQUIRED)` with `rutis::host`. In `<rutis/extension.hpp>`, Extension groups version metadata, runtime adapters, native service plugins, event listeners and local services. Build with `HostBuilder{}.add(extension).build()`. Inject an executor with executor, and query enabled extensions with inspect. The builder rejects incompatible API majors, duplicate names and conflicting prefixes. This is a source interface. Use a consistent toolchain for all extensions and the host. See cpp/examples/extension in the repository.

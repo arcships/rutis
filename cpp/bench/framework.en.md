@@ -2,6 +2,8 @@
 
 [中文](framework.md) · [Regression index](guarantees.en.md) · [Usage](../README.en.md)
 
+> Historical baseline. See the [current scope and acceptance tests](../../docs/design-cpp-transition-2026-12-31.en.md) before using these results.
+
 Windows 11 x64, FTLC 0.4.27 and Python 3.14.10. The baseline is a snapshot of the uncommitted C++ working tree at the start of this change, with repository HEAD at `24855b06`. The Rust 0.25.2 guarantee register provides the behavioral reference. No Rust suite or business application was run for this comparison.
 
 ## Build

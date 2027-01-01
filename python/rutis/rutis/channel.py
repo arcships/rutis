@@ -8,6 +8,7 @@ A channel has `send(message: bytes)`, `recv() -> bytes | None` (blocking;
 
 from __future__ import annotations
 
+import io
 import socket
 import threading
 
@@ -15,6 +16,20 @@ import threading
 # binding's 16 MiB. Over it, the channel closes; a far end that never sends a
 # newline costs at most this much memory.
 MAX_MESSAGE = 16 * 1024 * 1024
+
+
+class _ChannelReader(io.RawIOBase):
+    """Borrow the socket so close can interrupt a blocking read on Windows."""
+
+    def __init__(self, sock: socket.socket):
+        super().__init__()
+        self.sock = sock
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        return self.sock.recv_into(buffer)
 
 
 class SocketChannel:
@@ -30,7 +45,10 @@ class SocketChannel:
                 break
             except OSError:
                 continue
-        self._reader = sock.makefile("rb", buffering=65536)
+        # socket.makefile keeps the descriptor open until the reader closes.
+        # On Windows shutdown alone need not wake a blocked recv, so waiting
+        # for that reader's lock before closing the descriptor can deadlock.
+        self._reader = io.BufferedReader(_ChannelReader(sock), buffer_size=65536)
         self._lock = threading.Lock()
         self._max = max_message
         # Why the channel was closed, once it was: a send after that fails
@@ -57,7 +75,16 @@ class SocketChannel:
 
     def recv(self) -> bytes | None:
         # At most the limit and the newline: a longer line stops here.
-        line = self._reader.readline(self._max + 1)
+        if self._closed is not None:
+            return None
+        try:
+            line = self._reader.readline(self._max + 1)
+        except (OSError, ValueError):
+            if self._closed is not None:
+                return None
+            raise
+        if self._closed is not None:
+            return None
         if not line:
             return None
         if line.endswith(b"\n"):
@@ -75,9 +102,8 @@ class SocketChannel:
             self._sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
-        # The reader holds the descriptor open after the socket closes; a
-        # read blocked on it returned once the socket was shut down.
-        for closing in (self._reader, self._sock):
+        # Interrupt recv before acquiring BufferedReader's lock.
+        for closing in (self._sock, self._reader):
             try:
                 closing.close()
             except OSError:

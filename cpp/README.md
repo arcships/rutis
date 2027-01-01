@@ -1,12 +1,16 @@
 # Rutis C++20 底座（实验）
 
+[C++ 架构审计与功能取舍](bench/architecture-audit.md) · [实施、迁移与发布准入](../docs/design-cpp-transition-2026-12-31.md)
+
+[在同一进程内调用 PyPI 和 npm 包](embedded.md) · 可选的 CPython 和 Node.js 宿主、依赖隔离及实测对照
+
 [English](README.en.md) · [底座设计决策与 Rust FFI 对照](../docs/design-cpp-core-2026-12-30.md)
 
 > **实验范围** 本目录单独构建，未加入正式发行流程。协议、包格式、C++ API 和 Rust 原生入口都可能变更。现有应用继续使用已发布的宿主。只加载可信的源码与动态库，进程内插件拥有宿主权限。
 >
 > [验收与兼容性 #1522](https://github.com/arcships/rutis/issues/1522) · [FTLC #1523](https://github.com/arcships/rutis/issues/1523) · [升级恢复 #1524](https://github.com/arcships/rutis/issues/1524) · [Rust 原生插件 #1525](https://github.com/arcships/rutis/issues/1525)
 
-首先用 CMake 构建并运行基础测试。FTLC 常驻前端、项目编辑和抢占调度有独立的构建入口。基准数据来自指定环境，不构成跨平台性能保证。
+从 [CMake 构建组合](#cmake-构建组合)开始。FTLC 项目编辑器单独构建。抢占调度、固定函数演示和修改垃圾收集器的实验已[归档](archive/README.md)。
 
 从零开发插件请先看[创建项目、安装依赖、热更新和打包](packages.md)，宿主扩展见[独立 CMake 示例](examples/extension/main.cpp)。
 
@@ -20,7 +24,7 @@
 
 标准宿主现在识别 `cpp:counter`。见[源码插件指南](modules.md)、[两个 C++ 插件与 Python 的项目](examples/modules/rutis.json)、[状态迁移示例](examples/modules/updates/counter-v2.cpp)和[验收测试](tests/modules.py)。仅对可信代码运行 `check`、`dev`、`run` 或 `invoke`。FTLC 在宿主进程内编译并链接模块。CMake 版需要平台编译器，加载临时共享库。重新加载按模块和受影响的消费者换代。插件通过显式状态快照迁移。
 
-`Host::inspect()` 和 stdio 的 `inspect` 返回依赖绑定、代次、服务方法、模块文件和资源计数。应用发起的原生、进程和远程服务调用均可使用 `Host::call_async`。通过 `poll` 收取结果。插件内部的同步调用仍走原有等待环检测。可向 Core 或 Host 注入 `Executor`，也可运行 `python -B cpp/preempt/build.py --auto --entry cpp/src/main.cpp --workers 1 --spares 0 --out target/ftlc/modules-scheduler/rutis-host.exe` 构建带 FTLC 协程调度的源码宿主。内存模块自身没有自动插入抢占点。
+`Host::inspect()` 和 stdio 的 `inspect` 返回依赖绑定、代次、服务方法、模块文件和资源计数。应用发起的原生、进程和远程服务调用均可使用 `Host::call_async`。通过 `poll` 收取结果。插件内部的同步调用仍走原有等待环检测。可向 Core 或 Host 注入 `Executor`。需要单独结束阻塞或故障插件时使用进程隔离。
 
 ### FTLC 开发构建
 
@@ -30,9 +34,9 @@
 python -B cpp/reproduce_ftlc.py
 ```
 
-命令在新建的临时目录复制所需源码，安装[锁定的工具链](ftlc.lock.json)和测试依赖，运行 Release 宿主 21 组测试、常驻编辑、项目增量编译、单工作线程调度和工具链异常回归。最后解压 SDK，调用两个 C++ 插件和一个 Python 插件，再用包内工具验证插件工作流。缺少必测结果或出现跳过都会失败。无需预装 FTLC、MSYS2、Node、Go、CMake 或 Rust。
+脚本在临时副本中校验[锁定的依赖](ftlc.lock.json)，编译 Release 宿主，检查 64 组必测结果、异常输入和项目增量编辑。再解压 SDK，调用两个 C++ 插件和一个 Python 插件，运行随包交付的开发工具。缺少必测结果立即失败。脚本准备 FTLC、Node、Go 与测试依赖，无需预装 CMake、MSYS2 或 Rust。
 
-- 成功时输出 `PASS verified upstream, tests and SDK` 和 ZIP 的绝对路径。`target/ftlc-repro/` 下有 `rutis-cpp-modules-win64.zip`、同名 `.sha256`、`build.log` 和 `report.json`。报告包含工具版本、各阶段耗时、上游前后摘要、整轮前端分析和各次编辑的原始计数、回退原因及服务返回值。脚本会在临时副本中切换文本换行方式，再次打包，要求两份 ZIP 摘要一致。普通宿主和实验宿主分开构建。SDK 仅含普通宿主，另两种开发宿主与调度实验在临时目录验证后清理。
+- 成功时输出 `PASS verified upstream, tests and SDK` 和 ZIP 的绝对路径。`target/ftlc-repro/` 下有 `rutis-cpp-modules-win64.zip`、同名 `.sha256`、`build.log` 和 `report.json`。报告包含工具版本、各阶段耗时、上游前后摘要、整轮前端分析和各次编辑的原始计数、回退原因及服务返回值。脚本会在临时副本中切换文本换行方式，再次打包，要求两份 ZIP 摘要一致。SDK 仅交付普通宿主，项目编辑器在临时目录中验证。
 - `--host-only` 只跳过独立编译器实验。首次成功后，加 `--offline` 使用已校验的下载文件和 npm 缓存，重新构建并测试。用 `--cache 路径` 指定或搬运缓存，默认是 `target/ftlc-repro/cache`。离线模式仍在本机运行网络回归。不会重用编译产物，也不会改动开发目录的 `node_modules`。
 - [FTLC 0.4.27](https://github.com/rysana-os/ftlc/releases/tag/0.4.27) 使用提交 `7e7f8b3c66b0788b1460b643a3eeab1c93bbea28`。下载和缓存命中均校验 SHA-256。源码摘要对 `LICENSE` 和 `src/` 的文件按相对路径排序，逐行写入小写 SHA-256、两个空格、带正斜杠的 UTF-8 路径和 LF，再取 SHA-256。构建只对私有副本应用补丁。看到 `SHA-256 mismatch` 时按错误指明的路径隔离异常缓存，从可信上游重新获取。不要为通过检查直接改锁文件。
 - 分发 SDK 时保留 Rutis 的 `LICENSE`、[FTLC 的 MIT 声明](https://github.com/rysana-os/ftlc/blob/7e7f8b3c66b0788b1460b643a3eeab1c93bbea28/LICENSE) `FTLC-LICENSE`、`docs/apache-2.0.txt` 和 [OpenSSL 许可](https://openssl-library.org/source/license/) `OPENSSL-LICENSE`。宿主嵌入了修改后的编译器。独立编译器、测试用解释器、Node 和 Go 工具链不随 SDK 分发。
@@ -52,16 +56,6 @@ python cpp/build_ftlc.py --release --out-dir target/ftlc/release --test
 
 默认使用 `-std=c++23 -O0 -j4 --cache=off`，发布构建使用 `-O3`。每次调用都会编译完整宿主。单函数修改的测试也会重新生成整个可执行文件。Windows 上测量编译和首次调用可运行 `python -B cpp/bench/ftlc_build.py`。详见[实测与复现](bench/ftlc.md)。
 
-### 原生插件抢占调度实验
-
-用 `python -B cpp/preempt/build.py --auto --test --workers 1 --spares 0` 验证自动调度。编译器自动识别可抢占循环，并在回调涉及线程绑定状态时限制迁移。见[调度推断](preempt/auto.md)和[单工作线程下的管道、磁盘、DNS、连接、锁与第三方库实测](preempt/extended.md)。
-
-`--auto` 默认学习符合条件的第三方 DLL 导入的耗时，高频短调用预热后可在工作线程直调。直调后首次意外阻塞可能卡住工作线程。需要从第一次就隔离时使用 `--foreign-mode guarded`。见[适用范围、线程亲和性和偶发阻塞实测](preempt/learning.md)。
-
-使用 `--async` 可开启 FTLC 异步抢占、跨线程协程迁移、工作窃取和有上限的阻塞补偿。见[使用条件、线程上限和对照测试](preempt/async.md)。
-
-Windows x64 上可用 `python -B cpp/preempt/build.py --test --workers 1` 构建专用 FTLC 并运行死循环回归。编译器给指定插件的循环插入调度检查，宿主把多个有栈协程调度到有限的工作线程。普通构建继续使用原有线程池。见[用法、边界和实测](preempt/README.md)。
-
 ### 自动发现函数的 FTLC 项目宿主
 
 Windows x64 下，从仓库根目录运行下面的命令，再直接保存 `cpp/src` 或 `cpp/include` 中的函数体。开发宿主保留 AST、类型表和调用图。对 `cpp/src` 中支持的单函数修改，宿主会在进程内只检查、编译和切换该函数，随后回收其旧版 AST、机器码和可证明不会逃逸的字面量。可能外借的字符串保留稳定地址。头文件修改仍需全量检查。日志中的 `mode=body` 表示单函数路径，`mode=full` 表示完整检查。无需登记函数，只应对可信代码启用。[支持范围、错误示例与实测](bench/project.md)。
@@ -70,35 +64,44 @@ Agent 可在可信的 `--project --stdio` 会话中[直接编辑常驻源码](be
 
 ```powershell
 python -B cpp/project/build.py
-.\target\ftlc\project\rutis-project.exe dev cpp/resident/example --project
+.\target\ftlc\project\rutis-project.exe dev cpp/examples/development --project
 ```
 
-### 常驻 FTLC 开发宿主
+### CMake 构建组合
 
-在 Windows x64 上启动[常驻开发宿主](bench/resident.md)，直接保存 `transform.cpp` 或 `unavailable.cpp` 即可触发进程内编译、验证和热重载。只对可信代码使用。请看[使用方法和错误示例](../docs/design-cpp-resident-2026-12-28.md)。
+需要 CMake 3.22 及以上、C++20 编译器和线程支持。原生应用可[只安装 Core](examples/core)，通过 `find_package(rutis CONFIG REQUIRED COMPONENTS core)` 导入并链接 `rutis::core`。
 
-```powershell
-.\target\ftlc\resident\rutis-host-ftlc.exe dev cpp/resident/example --resident
-```
+~~~sh
+cmake -S cpp -B target/core -DRUTIS_BUILD_HOST=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
+cmake --build target/core --config Release --parallel 3
+ctest --test-dir target/core -C Release --output-on-failure --no-tests=error
+cmake --install target/core --config Release --prefix target/rutis-core
+~~~
 
-### CMake 静态库和兼容性验证
+标准 Host 增加项目加载、会话、内置服务与可执行文件。可用 `-S cpp` 独立构建，也可从仓库根构建。以下开关在启用 Host 时可以单独选择。
 
-需要 CMake 3.22 以上、C++20 编译器和 OpenSSL 开发包。
+| 开关 | 默认值 | 影响 |
+|---|---|---|
+| `RUTIS_NODES` | ON | 节点链接与 TLS 需要 OpenSSL 开发包。关闭后仍可用本机进程和自建通道。 |
+| `RUTIS_SOURCE_MODULES`、`RUTIS_RUST_NATIVE` | ON | 分别启用 C++ 源码插件和受信的 Rust 动态库。关闭后仍可使用预链接服务。 |
+| `RUTIS_PYTHON`、`RUTIS_NODE`、`RUTIS_BUN`、`RUTIS_GO`、`RUTIS_SWIFT`、`RUTIS_RUST` | ON | 分别注册进程适配器。项目只需安装实际使用的语言环境。 |
+| `RUTIS_INSTALL_TOOLS` | ON | 安装开发工具与模板。 |
+| `RUTIS_FFI` | OFF | 构建应用嵌入库与绑定。见[绑定配置](../docs/design-cpp-transition-2026-12-31.md)。 |
+| `RUTIS_EMBEDDED_PACKAGES` | OFF | 增加[内嵌 CPython 和 libnode 的独立宿主](embedded.md)，依赖单独准备。 |
 
-```sh
-cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release
-cmake --build target/cpp --config Release --parallel 3
-ctest --test-dir target/cpp -C Release --output-on-failure
-cmake --install target/cpp --config Release --prefix target/rutis-cpp
-```
+常规包用 `cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release` 配置，随后按下方命令构建、安装。运行本机已有的测试可用 `ctest --test-dir target/cpp -C Release --output-on-failure --no-tests=error`。CMake 在配置时识别测试工具。只构建交付物可加 `-DBUILD_TESTING=OFF -DRUTIS_EXAMPLES=OFF`。完整验收还需要 Git 历史、Python 3.12 及以上、Node 22 及以上、npm、Go 1.24 及以上、Bun、OpenSSL 命令行和能编译源码插件的编译器。不同工具链使用独立的构建目录。
 
-也可用 `-S cpp` 单独构建。只构建宿主和静态库可加 `-DBUILD_TESTING=OFF -DRUTIS_EXAMPLES=OFF`。Windows 本机验证使用 MSYS2 UCRT64 的 GCC 16.2 和 Ninja。把 UCRT64 的 bin 目录放到 PATH 前面并加 `-G Ninja`。为避开该版本静态 libstdc++ 的链接问题，MinSizeRel 在 MinGW GCC 16.2.0 上使用 `-O2`。
-
-内核测试读取仓库的 `specs/config-schema/cases.json`。Python 3.12 以上开启嵌入、本机调用和文件监听测试。有 Go 1.24 以上时还会编译已有的 weather 测试插件。要开启 Node 22 以上的跨语言测试，先在仓库根运行下面的命令，再配置 CMake。
-
-```sh
+~~~sh
+python -m pip install "websockets>=15,<17" "psutil>=6,<8" "pyyaml>=6,<7"
 npm ci --prefix node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund
-```
+npm ci --prefix node/rutis --ignore-scripts --no-audit --no-fund
+cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON
+cmake --build target/cpp --config Release --parallel 3
+cmake --install target/cpp --config Release --prefix target/rutis-cpp
+python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-evidence
+~~~
+
+Windows 可用 MSVC 开发者终端，或把 MSYS2 UCRT64 的 bin 目录放到 PATH 最前并用 Ninja。自定义 OpenSSL 路径用 `OPENSSL_ROOT_DIR`。交付运行时 DLL 与安装开发头文件是两个步骤。[持续集成流程](../.github/workflows/cpp.yml)另测真实 Rust crates、Swift、Kotlin 和两种类型检查器。缺少必测项目时，验收报告保留未完成状态。
 
 ## 开发者看到什么
 
@@ -120,8 +123,8 @@ Hej, Ana!
 [示例源码](examples/native/main.cpp) 同时展示了如何把 C++ 服务提供给 Python。将安装目录加入外部项目的 `CMAKE_PREFIX_PATH`，用以下两行链接。
 
 ```cmake
-find_package(rutis CONFIG REQUIRED)
-target_link_libraries(app PRIVATE rutis::rutis)
+find_package(rutis CONFIG REQUIRED COMPONENTS host)
+target_link_libraries(app PRIVATE rutis::host)
 ```
 
 在一个所有者线程上维护依赖图。直接嵌入内核时使用 `Core::reconcile_async(plugins)`，每轮调用 `Core::poll()`。使用 `Host` 时调用 `load(file)` 后持续驱动 `poll(timeout)`。调用插件前检查行状态或服务列表。`starting` 阶段新服务仅在候选组内可见。替换原生实现时修改 `revision`。
@@ -138,7 +141,7 @@ auto greeting = reply->get();  // 得到 "Hello, Ana!" 或抛出服务异常
 
 对原生服务，Core 和 Host 的 `call_async` 都直接返回。提前 `get()` 会抛出 `call pending`。每代实例最多接受 16 个未完成的服务调用，超出时返回 `native service queue full`。线程池按需扩展到 64 个线程，最多保留 4 个空闲线程。内置适配器、协议分派和用 `Host::on` 注册的应用事件处理器仍在所有者线程执行。
 
-原生同步调用等待时会继续驱动事件循环，默认超时 1 秒。`Host::set_call_timeout` 可调整时限，设为零取消时限。显式调用 `reconcile_transactional` 最多等待原生候选 1 秒，超时回滚。`reconcile`、`settle` 和初次 `Host::load` 会短暂等待，返回时仍可能有插件在启动。需要立即返回的事件循环使用 `poll`。
+应用调用默认不限时。可用 `Core::set_call_timeout` 或 `Host::set_call_timeout` 显式设限，零恢复不限时。排队期间超时可确认尚未执行，已开始的操作可能写入了外部状态。重试前先核对实际结果。`reconcile` 和 `settle` 最多等待 500 毫秒让原生任务推进。首次装载返回时仍可能有等待中的行。原生更新事务等待候选的上限为 30 秒。Core 事件循环用 `poll` 完成一次非阻塞推进。
 
 **插件开发者**可在 PowerShell 中直接使用仓库里的 Python SDK。用 `run` 启动的插件会执行本机代码，请只运行信任的项目。
 
@@ -183,7 +186,7 @@ registry.add("custom", registry.at("py"));
 rutis::Host host({}, registry);
 ```
 
-重复注册会抛出 `duplicate runtime: custom`。自定义适配器返回 `RuntimePlan`，列出入口、可选的运行时命令和监听文件。每条命令仍须实现本机协议 5。传输层可以单独替换，内存传输测试覆盖握手、挂载、调用和卸载。协议版本错误会抛出 `memory: incompatible session, expected protocol 5`。
+重复注册会抛出 `duplicate runtime: custom`。自定义适配器返回 `RuntimePlan`，列出入口、可选的运行时命令和监听文件。每条命令仍须实现本机协议 5。传输层可以单独替换，内存传输测试覆盖握手、挂载、调用和卸载。协议 4 对端会收到 `memory: incompatible session, expected protocol 5, peer protocol 4, upgrade the peer SDK and rebuild the plugin`。
 
 ## 原生接口变化
 
@@ -227,16 +230,16 @@ rutis::Host host({}, registry);
 
 其他线程可以提交 `Core::dispose`、`restart`、`update`、`request_stop` 或 `Host::request_stop`。释放和重启立即通知取消令牌，并发释放共享完成记录。读到 `done.load()` 为真后再读 `error`。配置更新时，受影响的原生消费者先使用私有服务验证候选。验证失败时旧实例继续运行。多个远程节点间没有分布式原子提交保证。
 
-卸载会撤下服务，以 `plugin cancelled` 结束未完成的调用，等该代回调退出后按注册逆序清理。长任务应检查 `ctx.cancelled()`。关闭时给原生任务 100 毫秒退出时间，之后关闭旧消息队列。迟到的回调可释放自身资源，无法向新依赖图发布服务。可能跨越宿主关闭的资源需要按值捕获或共享所有权。拒绝退出的回调会长期占用工作线程和依赖资源。共享锁、CPU 耗尽和进程崩溃需要额外隔离。见[阻塞插件测试](tests/async.cpp)。
+先停消费者，再停提供者。提供者在撤回自己的服务之前仍可访问本代服务。清理按注册逆序执行一次。长任务应检查 `ctx.cancelled()`。整个依赖图共用关闭期限，默认 10 秒。用 `Host::shutdown_report()` 确认未完成的步骤和强制退出。可能延迟释放的资源按值或共享所有权捕获。拒绝退出的原生回调仍可能占用工作线程和依赖资源。见[阻塞测试](tests/async.cpp)及[生命周期测试](tests/lifetime.cpp)。
 
 ## 兼容性
 
-- 本机使用协议 5 和带一次性凭据的回环 TCP。实测 C++、Python、Node 和 Go。Bun、Swift 有启动适配，未实测。Go 和 Swift 需要显式的 `binaries`。没有目录扫描或二进制空闲回收。
-- 用 `create_instance(group, id, parent)` 启用模板，实例 id 在宿主内唯一。用 `status()` 查询、`call_instance` 调用、`close_instance` 关闭。未启用的模板不执行。每个副本独立发布声明的服务，可以用父实例提供的服务。关闭父实例会连同子树一起回收。
-- 本机协议 5 支持同步与异步调用、回调、代理和部分带标签值。协商 `chunked` 后可以传输超过 16 MiB 的帧，默认重组上限为 256 MiB。`RUTIS_MAX_TRANSFER` 接受正整数字节数。可用 `Host::set_call_timeout` 显式设置调用期限。`--shutdown-timeout` 与 `RUTIS_SHUTDOWN_TIMEOUT` 单位为秒，默认 10 秒。
+- 协议 5 进程会话覆盖 Python、Node、Bun、Go、Swift 与预编译 Rust。Go 和 Swift 支持显式 `binaries` 或受信目录 `dir`、按需启动、空闲回收及 `eager` 常驻。Kotlin 可作为应用或设备端接入。见[协议与平台矩阵](../docs/design-cpp-transition-2026-12-31.md)。
+- 用 `create_instance(group, id, parent, with)` 启用模板，实例 id 在宿主内唯一。用 `status()` 查询、`call_instance` 调用、`close_instance` 关闭。未启用的模板不执行。每个副本独立发布服务，可以用父实例提供的服务。关闭父实例会连同子树一起回收。
+- 本机协议 5 支持同步与异步调用、回调、代理和包括 Map 和 Set 的十种带标签值，按对端能力协商。协商 `chunked` 后可以传输超过 16 MiB 的帧，默认重组上限为 256 MiB。`RUTIS_MAX_TRANSFER` 接受正整数字节数。可用 `Host::set_call_timeout` 显式设置调用期限。`--shutdown-timeout` 与 `RUTIS_SHUTDOWN_TIMEOUT` 单位为秒，默认 10 秒。
 - 原生宿主通过 `on`、`off`、`dispatch` 参与事件总线。`Context::effect` 返回可复制的清理句柄。显式调用 `Disposer::dispose()` 会在调用线程等待共享的清理结果。
-- 在 `run` 中注入 `rutis/loader` 后可用 `create`、`update`、`remove`、`set_disabled`、`set_inject`、`set_isolate`、`rename_module`、`move_to`、`reload` 和 `status`。创建和移动可指定父组与位置。嵌入应用调用 `enable_config_edits(true)` 开启持久化。`load_layers` 合并只读行层与可编辑项目。提交前检查磁盘旧版本和所有活动副本。不要在自身的调用链上卸载自己。
+- 在 `run` 中注入 `rutis/loader` 后可用 `create`、`update`、`remove`、`set_disabled`、`set_inject`、`set_isolate`、`rename_module`、`move_to`、`batch`、`create_instance`、`close_instance`、`reload` 和 `status`。创建和移动可指定父组与位置。嵌入应用调用 `enable_config_edits(true)` 开启持久化。`load_layers` 合并只读行层与可编辑项目。提交前检查磁盘旧版本和所有活动副本。不要在自身的调用链上卸载自己。
 - 候选版本失败时恢复仍在运行的旧实例及其服务绑定。成功更新会新建受影响的实例。事务无法撤销文件、网络或共享对象上的副作用，也无法恢复已经崩溃的进程。运行时断开支持 `no`、`on-failure` 和 `exit`，重启要求插件声明保持一致。
-- 暂不支持旧 Rust 原生动态库与原 Rust API、独立的控制套接字和类型生成。原有工作区和发布流程保留。
+- 可对正在运行的项目执行 `status`、`watch` 和 `call`。`types` 生成契约，`test` 启动隔离测试宿主。旧 Rust 源码接口和原生动态库 ABI 需要迁移。已发布版本保留原有内核。
 
 参见[按承诺编号整理的回归](bench/guarantees.md)与 [FTLC 实测](bench/framework.md)。

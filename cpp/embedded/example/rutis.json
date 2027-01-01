@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "runtimes": {
+    "pypkg": {"modules": {
+      "words": {"root":"../packages/a", "module":"humanize"},
+      "quote": {"root":".", "module":"quote", "watch":["quote.py"]}
+    }},
+    "jspkg": {"modules": {
+      "versions": {"root":"../packages/a", "module":"semver"},
+      "display": {"root":".", "module":"./display.cjs", "watch":["display.cjs"]}
+    }}
+  },
+  "rows": [
+    {"id":"words", "name":"pypkg:words"},
+    {"id":"versions", "name":"jspkg:versions"},
+    {"id":"quote", "name":"pypkg:quote", "inject":["versions"]},
+    {"id":"display", "name":"jspkg:display", "inject":["quote","words"]}
+  ]
+}

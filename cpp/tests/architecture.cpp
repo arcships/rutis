@@ -1,3 +1,4 @@
+#include "checked.hpp"
 #include <rutis/host.hpp>
 #include "../src/session.hpp"
 #include "../src/dependencies.hpp"
@@ -28,15 +29,38 @@ struct CustomExecutor final : Executor {
         std::thread(std::move(fn)).detach();
     }
 };
+void service_executor() {
+    struct Once final : Executor {
+        std::atomic_uint count{0};
+        void submit(Cleanup run) override {
+            if (++count==1) throw std::runtime_error("executor busy");
+            std::thread(std::move(run)).detach();
+        }
+    };
+    auto pool=std::make_shared<CustomExecutor>();
+    auto target=std::make_shared<Once>();
+    Core core(pool);
+    Plugin p{"target","1",{},[target](Context ctx,const Json&){
+        ctx.provide("direct",{{{"get","sync"}},[](auto&,auto&){return 3;},{},target});
+        ctx.provide("normal",{{{"get","sync"}},[](auto&,auto&){return 4;}});
+    }};
+    core.reconcile_transactional({p});
+    auto starts=pool->submitted.load();
+    rejects([&]{core.call("direct","get");},"executor busy");
+    expect(core.call("direct","get")==3,"service queue stalled after rejection");
+    expect(target->count==2 && pool->submitted==starts,"extra worker handoff");
+    expect(core.call("normal","get")==4 && pool->submitted==starts+1,"default executor lost");
+    core.shutdown();
+}
 void migration() {
     auto pool=std::make_shared<CustomExecutor>();
-    Core core(pool);
     std::atomic_bool release{false};
+    Core core(pool);
     Plugin p{"state","1",{},[&](Context ctx,const Json&){
         if (!ctx.previous_version()) ctx.save(7);
         ctx.provide("state",{{{"write","sync"},{"read","sync"}},[&,ctx](const std::string& m,auto&){
             if (m=="write") {
-                while (!release.load()) std::this_thread::yield();
+                while (!release.load() && !ctx.cancelled()) std::this_thread::yield();
                 ctx.save(11);
             }
             return ctx.snapshot();
@@ -93,10 +117,12 @@ void graph() {
 }
 
 void transaction() {
-    Core core;
     int count=0, retired=0;
     std::optional<Context> saved;
     std::vector<std::string> log;
+    // The destructor can run callbacks during exception unwinding.
+    // Keep their captured state alive until after the Core has stopped.
+    Core core;
     Plugin counter{"counter","v1",{},[&](Context ctx,const Json&) {
         auto id = ++count;
         if (id==1) saved = ctx;
@@ -105,7 +131,11 @@ void transaction() {
     }};
     Plugin client{"client","v1",{"n"},[&](Context ctx,const Json&){
         ctx.effect([&,ctx,first=count==1]{
-            if (first) retired=ctx.call("n","value").get<int>();
+            if (first) {
+                // Intentionally outlast the short post-commit drain.
+                std::this_thread::sleep_for(Millis(80));
+                retired=ctx.call("n","value").get<int>();
+            }
             log.push_back("client");
         });
         ctx.provide("use",{{{"get","sync"}},[ctx](auto&,auto&){return ctx.call("n","value");}});
@@ -131,6 +161,13 @@ void transaction() {
     for (auto& [id,d] : core.diagnostics())
         expect(d.generation==initial.at(id).generation && d.missing==initial.at(id).missing,"diagnostics changed");
     core.reconcile_transactional({counter,client,waiting});
+    // Commit makes the new generation available while the old one can
+    // still be retiring. Synchronize before observing its callback state.
+    auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+    while (core.resources().at("retiring")!=0) {
+        expect(std::chrono::steady_clock::now()<deadline,"retirement did not finish");
+        core.settle();
+    }
     expect(retired==104 && core.take_errors().empty(),"cleanup lost old dependency");
     expect(!saved->active() && core.call("use","get")==401,"old withdrawal deleted new service");
     expect(log[log.size()-2]=="client" && log.back()=="counter1","reverse retirement");
@@ -240,6 +277,13 @@ void transport() {
 }
 } // namespace
 int main() {
-    try { migration(); graph(); transaction(); publications(); scopes(); transport(); }
-    catch (const std::exception& e) {std::cerr<<e.what()<<'\n'; return 1;}
+    try {
+        RUTIS_CHECKED(service_executor);
+        RUTIS_CHECKED(migration);
+        RUTIS_CHECKED(graph);
+        RUTIS_CHECKED(transaction);
+        RUTIS_CHECKED(publications);
+        RUTIS_CHECKED(scopes);
+        RUTIS_CHECKED(transport);
+    } catch (const std::exception& e) {std::cerr<<e.what()<<'\n'; return 1;}
 }

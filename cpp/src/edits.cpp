@@ -62,6 +62,41 @@ void insert_row(Json& rows, const Json& args, const Json& row) {
     target->push_back(row);
     std::rotate(target->begin()+position,target->end()-1,target->end());
 }
+Json edit_rows(Json& rows,const std::string& method,const Json& args) {
+    if (!args.is_array() || args.empty() || args.size()>3)
+        throw std::runtime_error("wrong arguments for "+method);
+    if (method=="create") {
+        Json row=args.at(0);
+        if (!row.is_object() || (!row.contains("name") && !row.value("group",false)))
+            throw std::runtime_error("create needs a row with a name");
+        if (!row.contains("id")) row["id"]=new_id();
+        insert_row(rows,args,row);
+        return row.at("id");
+    }
+    auto id=args.at(0).text();
+    auto& target=find_row(rows,id);
+    if ((method=="remove" && args.size()==1) || method=="move_to") {
+        auto list=containing(rows,id);
+        auto item=target;
+        list->erase(std::find_if(list->begin(),list->end(),[&](auto& row){return row.at("id")==id;}));
+        if (method=="move_to") insert_row(rows,args,item);
+    } else {
+        if (args.size()!=2) throw std::runtime_error("wrong arguments for " + method);
+        auto& value=args.at(1);
+        if (method=="update" && !target.value("group",false)) target["config"]=value;
+        else if (method=="update" && target.value("group",false) && value.is_object()) {
+            if (value.size()!=1 || !value.contains("with") || !value.at("with").is_object())
+                throw std::runtime_error("update group with {with: {...}}, edit children separately");
+            target["with"]=value.at("with");
+        }
+        else if (method=="set_disabled") target["disabled"]=value.get<bool>();
+        else if (method=="set_isolate") target["isolate"]=value;
+        else if (method=="set_inject") target["inject"]=value;
+        else if (method=="rename_module" && !target.value("group",false)) target["name"]=value.text();
+        else throw std::runtime_error("invalid loader operation: " + method);
+    }
+    return nullptr;
+}
 void check_reload(const Json& old, const Json& doc) {
     for (auto key : {"id","format","listen"}) {
         if (old.value(key,Json(nullptr))!=doc.value(key,Json(nullptr)))
@@ -72,11 +107,12 @@ void check_reload(const Json& old, const Json& doc) {
     for (auto& [name,settings] : after.items())
         if (!before.contains(name) || before.at(name)!=settings)
             throw std::runtime_error("runtimes." + name + " requires restart");
-    if (before.contains("go") && !after.contains("go")) throw std::runtime_error("runtimes.go requires restart");
+    if (old.value("observability",Json::object())!=doc.value("observability",Json::object()))
+        throw std::runtime_error("observability requires restart");
 }
 } // namespace
 
-void Host::Impl::instance(std::string group, const std::string& id, std::string parent, bool close) {
+void Host::Impl::instance(std::string group, const std::string& id, std::string parent, bool close, Json with) {
     if (project_state.changing || project_state.current.file.empty()) throw std::runtime_error("configuration is busy");
     if (id.empty() || id.find('/')!=id.npos || id.find('\0')!=id.npos)
         throw std::runtime_error("invalid instance id");
@@ -86,7 +122,9 @@ void Host::Impl::instance(std::string group, const std::string& id, std::string 
         // Descendants become unreachable in the next traversal.
     } else {
         if (!parent.empty() && !project_state.instances.contains(parent)) throw std::runtime_error("no such parent instance");
-        if (!project_state.instances.emplace(id,Instance{group,parent}).second) throw std::runtime_error("duplicate instance");
+        if (!with.is_object()) throw std::runtime_error("instance with must be an object");
+        (void)with.dump();
+        if (!project_state.instances.emplace(id,Instance{group,parent,std::move(with)}).second) throw std::runtime_error("duplicate instance");
     }
     try { update(project_state.current.file,{},project_state.current.document,false); }
     catch (...) { project_state.instances=std::move(previous); throw; }
@@ -101,12 +139,17 @@ Json Host::Impl::manage(const std::string& method, const Json& args) {
             services.push_back({{"name",name},{"provider",id==builtin ? "host" : id}});
         Json calls=Json::array();
         for (auto& [name,n] : project_state.counts.items()) calls.push_back({{"name",name},{"count",n}});
-        return {{"rows",rows},{"services",services},{"calls",calls},{"instances",project_state.current.instances}};
+        Json status={{"rows",rows},{"services",services},{"calls",calls},{"instances",project_state.current.instances}};
+        if (!project_state.last_reload.is_null()) status["last_reload"]=project_state.last_reload;
+        return status;
     }
     if (project_state.changing || project_state.current.file.empty()) throw std::runtime_error("configuration is busy");
-    if (args.empty() || args.size()>3) throw std::runtime_error("wrong arguments for "+method);
+    if (args.empty() || args.size()>(method=="create_instance"?4u:3u)) throw std::runtime_error("wrong arguments for "+method);
     if (method=="create_instance" && args.size()>=2) {
-        instance(args.at(0).text(),args.at(1).text(),args.size()>2 ? args.at(2).text() : "",false);
+        bool options=args.size()==3 && args.at(2).is_object();
+        auto parent=!options && args.size()>2 && !args.at(2).is_null() ? args.at(2).text() : "";
+        auto with=options ? args.at(2) : (args.size()>3 ? args.at(3) : Json::object());
+        instance(args.at(0).text(),args.at(1).text(),parent,false,std::move(with));
         return args.at(1);
     }
     if (method=="close_instance" && args.size()==1) {
@@ -114,46 +157,35 @@ Json Host::Impl::manage(const std::string& method, const Json& args) {
         return nullptr;
     }
     if (method!="reload" && !project_state.editing) throw std::runtime_error("this host keeps no editable configuration");
+    if (method!="reload" && !project_state.current.ambiguous.empty())
+        throw std::runtime_error("repair row ids before editing: "+project_state.current.ambiguous);
     auto file=project_state.current.file;
     auto doc=project_state.current.document;
     if (!doc.contains("rows")) doc["rows"]=Json::array();
     auto& rows=doc.at("rows");
-    if (method=="create") {
-        Json row=args.at(0);
-        if (!row.is_object() || (!row.contains("name") && !row.value("group",false)))
-            throw std::runtime_error("create needs a row with a name");
-        if (!row.contains("id")) row["id"]=new_id();
-        insert_row(rows,args,row);
-        update(file,{},doc,true);
-        return row.at("id");
-    }
-    auto id=args.at(0).text();
     if (method=="reload" && args.size()==1) {
-        update(file,{id},doc,false);
+        reload(file,{args.at(0).text()},"module",[&]{return doc;});
         return nullptr;
     }
-    auto& target=find_row(rows,id);
-    if ((method=="remove" && args.size()==1) || method=="move_to") {
-        auto list=containing(rows,id);
-        auto item=target;
-        list->erase(std::find_if(list->begin(),list->end(),[&](auto& row){return row.at("id")==id;}));
-        if (method=="move_to") insert_row(rows,args,item);
-    } else {
-        if (args.size()!=2) throw std::runtime_error("wrong arguments for " + method);
-        auto& value=args.at(1);
-        if (method=="update" && !target.value("group",false)) target["config"]=value;
-        else if (method=="set_disabled") target["disabled"]=value.get<bool>();
-        else if (method=="set_isolate") target["isolate"]=value;
-        else if (method=="set_inject") target["inject"]=value.get<Names>();
-        else if (method=="rename_module" && !target.value("group",false)) target["name"]=value.text();
-        else throw std::runtime_error("invalid loader operation: " + method);
-    }
-    update(file,{},doc,true);
-    return nullptr;
+    Json result;
+    if (method=="batch") {
+        if (args.size()!=1 || !args.at(0).is_array() || args.at(0).empty())
+            throw std::runtime_error("batch expects a non-empty array of edits");
+        result=Json::array();
+        for (auto& change : args.at(0)) {
+            if (!change.is_object() || change.size()!=2 || !change.contains("method") || !change.contains("args"))
+                throw std::runtime_error("expected {method,args} for each edit");
+            result.push_back(edit_rows(rows,change.at("method").text(),change.at("args")));
+        }
+    } else result=edit_rows(rows,method,args);
+    update(file,{},doc,!project_state.memory);
+    return result;
 }
 
 
-void Host::Impl::update(const fs::path& file, const Names& refresh, const Json& doc, bool persist, const Cleanup& accept) {
+void Host::Impl::update(const fs::path& file, const Names& refresh, const Json& doc, bool persist,
+                        const Cleanup& accept,std::string* phase) {
+    if (phase) *phase="policy";
     if (project_state.changing) throw std::runtime_error("configuration is busy");
     project_state.changing=true;
     struct Reset {
@@ -163,7 +195,21 @@ void Host::Impl::update(const fs::path& file, const Names& refresh, const Json& 
     auto checkpoint=bus.changes.size();
     try {
         if (!project_state.current.file.empty()) check_reload(project_state.current.document,doc);
-        auto next = prepare(file,refresh,doc);
+        else {
+            auto settings=doc.value("observability",Json::object());
+            auto mode=settings.value("mode","off");
+            recorder.reset();
+            if (mode!="off")
+                recorder=std::make_shared<Recorder>(mode=="sampled",settings.value("source_map",false));
+            core.instrument(recorder);
+        }
+        if (persist) {
+            if (read(file,registry)!=project_state.current.document)
+                throw std::runtime_error("configuration changed on disk, reload it first");
+            (void)doc.dump();
+        }
+        if (phase) *phase="prepare";
+        auto next = prepare(file,refresh,doc,persist);
         for (auto& [id,item] : project_state.instances)
             if (!project_state.current.instances.contains(id) && !next.instances.contains(id))
                 throw std::runtime_error("no active instance group: " + item.group);
@@ -171,6 +217,7 @@ void Host::Impl::update(const fs::path& file, const Names& refresh, const Json& 
         plan_links(next);
         auto previous = refresh.empty() ? std::map<std::string,Diagnostic>{} : core.diagnostics();
         auto commit = [&] {
+            if (phase) *phase="commit";
             for (auto& [s,l] : nodes.links)
                 if (!s->fault.empty() && next.routes.contains(l.route) && next.routes.at(l.route)==l.config)
                     throw std::runtime_error(s->fault);
@@ -191,8 +238,13 @@ void Host::Impl::update(const fs::path& file, const Names& refresh, const Json& 
                         throw std::runtime_error(id + ": candidate not running: " + state(d.state));
                 accept();
             }
-            if (persist) write_rows(file,project_state.current.document,doc.at("rows"),registry);
+            if (persist) {
+                if (read_layers(project_state.layers)!=next.layers)
+                    throw std::runtime_error("read-only configuration changed during edit");
+                write_rows(file,project_state.current.document,doc.at("rows"),registry);
+            }
         };
+        if (phase) *phase="apply";
         if (project_state.current.file.empty()) core.load_initial(next.available(),commit);
         else core.reconcile_transactional(next.available(),commit);
         std::erase_if(project_state.instances,[&](auto& item){return !next.instances.contains(item.first);});
@@ -219,6 +271,10 @@ void Host::Impl::update(const fs::path& file, const Names& refresh, const Json& 
         prune(project_state.current.sessions);
         throw;
     }
+    // Queue committed subscriptions and withdrawals before returning.
+    // A call immediately following a load can re-enter from a remote node
+    // before the application's next poll.
+    publish_links();
     publish_rows();
     prune(project_state.current.sessions);
 }

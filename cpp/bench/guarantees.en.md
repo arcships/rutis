@@ -1,52 +1,56 @@
-# C++ regression evidence
+# C++ candidate acceptance
 
-[中文](guarantees.md) · [Original registry](../../docs/guarantees.en.md) · [Measurements](framework.en.md)
+[中文](guarantees.md) · [Original promises](../../docs/guarantees.en.md) · [Machine-readable registry](../../docs/guarantees.json)
 
-Run `python -B cpp/build_ftlc.py --test` from the checkout. Each row points to a test file and a searchable anchor. The test runner checks that both tables follow the original registry. Check the test output for any skipped SDK. The register contains 41 framework entries and one additional SDK timer entry. The two remote entries use [remote.py](../tests/remote.py) with independent processes on loopback. Protocol clients stand in for device apps.
+Run `node tools/check-guarantees.mjs --self-test` from a full checkout. Edit the [registry](../../docs/guarantees.json) and run with `--write` to generate both tables and both sets of totals. The verification labels in the registry describe the original implementation.
 
-An entry means a scenario is exercised. It does not establish every scheduling interleaving, historical binary combination, Cordis Promise behavior, remote path, language SDK or operating system in the Rust guarantee. The owner drives the native loop. Other threads can signal cancellation during apply. Callbacks that ignore the token delay unload. No Rust ABI is implied.
+Build with tests enabled, then run `python -B cpp/acceptance.py build --tier full --all`. The default `pr` tier runs a subset. Inspect `evidence-full/report.json`, `tests.xml`, `run.log` and `inventory.json` in the build directory. Missing tests, disabled assertions, skips and missing completion receipts block the corresponding scenarios. Unselected tests remain pending. Repeat the suite on each platform. Event cases use the original placements. Some pairs of languages remain untested.
 
-| Guarantee | Test and anchor | Scenario |
-| --- | --- | --- |
-| `core/D6` | [promises.cpp](../tests/promises.cpp) · `lifecycle` | Early release, concurrent joins of the same failure and a fresh generation |
-| `core/D7` | [promises.cpp](../tests/promises.cpp) · `concurrent_unload` | Cancellation during apply, joined disposal, LIFO cleanup after apply returns |
-| `core/D14` | [core.cpp](../tests/core.cpp) · `lifecycle` | Dependents retire first, unrelated rows continue |
-| `core/D21` | [architecture.cpp](../tests/architecture.cpp) · `scopes` | Scoped generations and nested fallback |
-| `core/D22` | [core.cpp](../tests/core.cpp) · `lifecycle` | Wait for missing dependencies, then start |
-| `core/D28` | [promises.cpp](../tests/promises.cpp) · `lifecycle` | Resources belong to their generation and join on unload |
-| `core/D30` | [core.cpp](../tests/core.cpp) · `lifecycle` | Failed apply withdraws services and records cleanup failures |
-| `core/D32` | [promises.cpp](../tests/promises.cpp) · `lifecycle` | Failed validation preserves the old token and configuration |
-| `core/features.errors` | [promises.cpp](../tests/promises.cpp) · `lifecycle` | Queued update and restart survive dropping the observer |
-| `core/typed.lost-dependency-pending` | [promises.cpp](../tests/promises.cpp) · `lost` | Re-enter waiting if a binding disappears after gating |
-| `events/lifecycle` | [instances.cpp](../tests/instances.cpp) · `hold` | Unload cancels a running listener and waits for its finally |
-| `boundary/5.6` | [promises.cpp](../tests/promises.cpp) · `protocol` | Synchronous rejection path, limited Cordis Promise coverage |
-| `boundary/5.8` | [promises.cpp](../tests/promises.cpp) · `protocol` | Explicit deadline sends cancellation and accepts a late acknowledgement |
-| `events/hub-dispatch` | [instances.cpp](../tests/instances.cpp) · `from-python` | Host and Python dispatch in both directions |
-| `events/hub-flat` | [instances.cpp](../tests/instances.cpp) · `flat` | Named delivery to two live scopes |
-| `events/hub-lifecycle` | [instances.cpp](../tests/instances.cpp) · `counter-value` | No stale listeners after closing |
-| `events/hub-bail` | [instances.cpp](../tests/instances.cpp) · `AsyncListener` | Reject async listeners, native sync short circuit |
-| `events/hub-errors` | [promises.cpp](../tests/promises.cpp) · `ordered errors` | Ordered aggregate graph and isolation of emit failures |
-| `events/mode-catalog` | [framework.py](../tests/framework.py) · `strict` | Reject invalid modes, policies and reserved names, check runtime mismatches |
-| `events/node-links` | [remote.py](../tests/remote.py) · `node_links` | Node events, reload and disconnection |
-| `events/one-bus` | [promises.cpp](../tests/promises.cpp) · `events` | Five modes, prepend, unregister and process filters |
-| `events/old-peer-refused` | [architecture.cpp](../tests/architecture.cpp) · `transport` | Reject protocol 4 at handshake |
-| `instance/subtrees.5` | [instances.cpp](../tests/instances.cpp) · `again` | Repeated close and reuse next to an unchanged sibling |
-| `bridge/in-flight-call-fails-once` | [promises.cpp](../tests/promises.cpp) · `dead.sent` | Mid-call disconnect without replay |
-| `bridge/no-call-on-a-dead-session` | [promises.cpp](../tests/promises.cpp) · `disconnected` | A dead peer receives no new calls |
-| `bridge/grant-rollback` | [promises.cpp](../tests/promises.cpp) · `unsupported` | Late encoding failure undoes both grants in the batch only |
-| `bridge/spawned-processes-own-channel` | [framework.py](../tests/framework.py) · `processes` | Independent process IDs and channels across host death |
-| `bridge/sync-wait-cycle-refused` | [promises.cpp](../tests/promises.cpp) · `WaitGraph` | Three-runtime stack cycle and legal same-chain callback |
-| `loader/edit-dry-run-first` | [instances.cpp](../tests/instances.cpp) · `move_to` | Eight nested edits, invalid parent, duplicate IDs and immutable layer |
-| `loader/apply-failure-rolls-back` | [architecture.cpp](../tests/architecture.cpp) · `transaction` | Restore old instances on apply or commit failure |
-| `loader/rows-gate-on-services` | [instances.cpp](../tests/instances.cpp) · `native-type` | Local type exemption and gating of unknown shared names |
-| `loader/services-by-name` | [host.py](../tests/host.py) · `reader.now` | Named Python, Node and Go calls plus C++ embedding |
-| `loader/row-unload-leaves-nothing` | [host.py](../tests/host.py) · `manager.remove` | Service and persisted row disappear after removal |
-| `loader/reload-all-or-nothing` | [versions.cpp](../tests/versions.cpp) · `version1` | Module refresh, rollback and stale disk detection |
-| `loader/instance-edits-all-or-none` | [instances.cpp](../tests/instances.cpp) · `second instance rejected` | Second candidate fails, both states and file bytes survive |
-| `loader/instance-close-leaves-nothing` | [instances.cpp](../tests/instances.cpp) · `cascade close` | Child teardown when a parent closes, sibling survives |
-| `loader/remote-runtime-lease` | [remote.py](../tests/remote.py) · `runtime_lease` | Python runtime, takeover and disconnect |
-| `host/stop-on-signal` | [framework.py](../tests/framework.py) · `CTRL_BREAK_EVENT` | One cleanup on Ctrl-Break and exit 2 on shutdown timeout |
-| `host/killed-host-leaves-no-runtimes` | [framework.py](../tests/framework.py) · `gone` | Kill an owned host and wait for its Python process to exit |
-| `host/dev-failed-reload-keeps-old` | [framework.py](../tests/framework.py) · `syntax error here` | Python import failure preserves old code until a valid refresh |
-| `host/reload-config` | [framework.py](../tests/framework.py) · `runtimes` | Reject restart-only identity, format and runtime changes, plus file watch |
-| `sdk/managed-timers` | [promises.cpp](../tests/promises.cpp) · `timers` | Additional native one-shot, interval, self-cancellation and failure isolation |
+The table links executable scenarios to their sources. Review platform evidence separately. Three changes retain previous instances or modules after a failed update and require a decision. Mobile acceptance needs device evidence in addition to loopback tests.
+
+<!-- generated from docs/guarantees.json -->
+
+| Promise | Scenario | CTest suites | Review |
+| --- | --- | --- | --- |
+| `core/D6` | Clean up once and join the same result | [promises](../tests/promises.cpp) · [native-async](../tests/async.cpp) · [lifetime](../tests/lifetime.cpp) | [#1529](https://github.com/arcships/rutis/issues/1529) |
+| `core/D7` | Order cancellation, cleanup and termination | [native-async](../tests/async.cpp) · [lifetime](../tests/lifetime.cpp) · [promises](../tests/promises.cpp) · [stop-signals](../tests/signals.py) | [#1529](https://github.com/arcships/rutis/issues/1529) |
+| `core/D14` | Stop consumers before providers | [core](../tests/core.cpp) · [lifetime](../tests/lifetime.cpp) · [subtrees](../tests/subtrees.cpp) | [#1529](https://github.com/arcships/rutis/issues/1529) |
+| `core/D21` | Isolate generations and scopes | [architecture](../tests/architecture.cpp) · [subtrees](../tests/subtrees.cpp) · [policy](../tests/policy.cpp) | [#1552](https://github.com/arcships/rutis/issues/1552) |
+| `core/D22` | Wait until dependencies exist | [core](../tests/core.cpp) · [promises](../tests/promises.cpp) · [lifetime](../tests/lifetime.cpp) | [#1552](https://github.com/arcships/rutis/issues/1552) |
+| `core/D28` | Tie resources to their owning context | [promises](../tests/promises.cpp) · [instances](../tests/instances.cpp) · [subtrees](../tests/subtrees.cpp) · [policy](../tests/policy.cpp) | [#1529](https://github.com/arcships/rutis/issues/1529) |
+| `core/D30` | Isolate exceptions and attribute errors | [core](../tests/core.cpp) · [promises](../tests/promises.cpp) · [native-async](../tests/async.cpp) · [events-python-python](../tests/event_matrix.py) · [row-errors](../tests/row_errors.py) | [#1529](https://github.com/arcships/rutis/issues/1529) |
+| `core/D32` | Validate before replacing a configuration | [promises](../tests/promises.cpp) · [native-async](../tests/async.cpp) · [configuration-api](../tests/configuration.cpp) · [versions](../tests/versions.cpp) | [#1536](https://github.com/arcships/rutis/issues/1536) |
+| `core/features.errors` | Finish updates after observers leave | [promises](../tests/promises.cpp) · [native-async](../tests/async.cpp) | [#1552](https://github.com/arcships/rutis/issues/1552) |
+| `core/typed.lost-dependency-pending` | Wait if a required read loses its dependency | [lifetime](../tests/lifetime.cpp) · [promises](../tests/promises.cpp) | [#1530](https://github.com/arcships/rutis/issues/1530) |
+| `events/lifecycle` | Revoke listeners on subtree and root close | [instances](../tests/instances.cpp) · [promises](../tests/promises.cpp) · [event-frames](../tests/event_frames.py) · [events-python-python](../tests/event_matrix.py) | [#1532](https://github.com/arcships/rutis/issues/1532) |
+| `boundary/5.6` | Refuse synchronous waits on asynchronous progress | [cordis](../tests/cordis.py) · [cordis-three](../tests/cordis.py) | [#1531](https://github.com/arcships/rutis/issues/1531) |
+| `boundary/5.8` | Bound errors, awaits and cancellation | [lifetime](../tests/lifetime.cpp) · [cordis](../tests/cordis.py) · [row-errors](../tests/row_errors.py) · [promises](../tests/promises.cpp) | [#1531](https://github.com/arcships/rutis/issues/1531) |
+| `events/hub-dispatch` | Dispatch in both directions | [instances](../tests/instances.cpp) · [events-node-python](../tests/event_matrix.py) · [events-python-python](../tests/event_matrix.py) · [events-node-leaf-node](../tests/event_matrix.py) | [#1532](https://github.com/arcships/rutis/issues/1532) |
+| `events/hub-flat` | Broadcast by name across scopes | [instances](../tests/instances.cpp) · [events-python-python](../tests/event_matrix.py) · [subtrees](../tests/subtrees.cpp) | [#1552](https://github.com/arcships/rutis/issues/1552) |
+| `events/hub-lifecycle` | Order frame acknowledgements and revocation | [event-frames](../tests/event_frames.py) · [instances](../tests/instances.cpp) · [events-python-python](../tests/event_matrix.py) | [#1532](https://github.com/arcships/rutis/issues/1532) |
+| `events/hub-bail` | Keep bail synchronous | [events-python-python](../tests/event_matrix.py) · [events-node-python](../tests/event_matrix.py) · [events-python-node-leaf](../tests/event_matrix.py) | [#1533](https://github.com/arcships/rutis/issues/1533) |
+| `events/hub-errors` | Aggregate failures and isolate the failing call | [promises](../tests/promises.cpp) · [protocol-values](../tests/protocol_values.cpp) · [wire-node](../tests/wire_values.py) · [events-python-python](../tests/event_matrix.py) · [events-node-python](../tests/event_matrix.py) | [#1533](https://github.com/arcships/rutis/issues/1533) |
+| `events/mode-catalog` | Compare event declarations and the catalog | [framework](../tests/framework.py) · [event-frames](../tests/event_frames.py) · [cordis](../tests/cordis.py) | [#1533](https://github.com/arcships/rutis/issues/1533) |
+| `events/node-links` | Order node announcements by generation | [node-faults](../tests/node_faults.py) · [remote](../tests/remote.py) · [events-python-python](../tests/event_matrix.py) | [#1534](https://github.com/arcships/rutis/issues/1534) |
+| `events/one-bus` | Use shared event behavior across languages | [instances](../tests/instances.cpp) · [event-frames](../tests/event_frames.py) · [events-python-python](../tests/event_matrix.py) · [events-node-python](../tests/event_matrix.py) · [events-python-node-leaf](../tests/event_matrix.py) · [events-node-leaf-node](../tests/event_matrix.py) · [events-go-python](../tests/event_matrix.py) · [events-bun-python](../tests/event_matrix.py) | [#1533](https://github.com/arcships/rutis/issues/1533) |
+| `events/old-peer-refused` | Refuse an old peer once | [node-faults](../tests/node_faults.py) · [architecture](../tests/architecture.cpp) · [channels](../tests/channels.cpp) | [#1534](https://github.com/arcships/rutis/issues/1534) |
+| `instance/subtrees.5` | Drain repeated subtrees under a long-lived root | [session-soak](../tests/session_soak.py) · [subtrees](../tests/subtrees.cpp) · [instances](../tests/instances.cpp) | [#1538](https://github.com/arcships/rutis/issues/1538) |
+| `bridge/in-flight-call-fails-once` | Fail an interrupted call once | [node-faults](../tests/node_faults.py) · [runtime-takeover](../tests/runtime_takeover.py) · [channels](../tests/channels.cpp) | [#1534](https://github.com/arcships/rutis/issues/1534) |
+| `bridge/no-call-on-a-dead-session` | Permanently invalidate references to a dead session | [node-faults](../tests/node_faults.py) · [promises](../tests/promises.cpp) · [channels](../tests/channels.cpp) | [#1534](https://github.com/arcships/rutis/issues/1534) |
+| `bridge/grant-rollback` | Roll back only the failed batch of grants | [protocol-values](../tests/protocol_values.cpp) · [promises](../tests/promises.cpp) · [wire-python](../tests/wire_values.py) · [wire-node](../tests/wire_values.py) · [wire-go](../tests/wire_values.py) | [#1552](https://github.com/arcships/rutis/issues/1552) |
+| `bridge/spawned-processes-own-channel` | Limit inherited channels to the owning process | [process-python](../tests/process_tree.py) · [process-node](../tests/process_tree.py) · [process-go](../tests/process_tree.py) | [#1539](https://github.com/arcships/rutis/issues/1539) |
+| `bridge/sync-wait-cycle-refused` | Reject wait cycles without blocking callbacks | [promises](../tests/promises.cpp) · [native-async](../tests/async.cpp) · [cordis](../tests/cordis.py) · [cordis-three](../tests/cordis.py) | [#1531](https://github.com/arcships/rutis/issues/1531) |
+| `loader/edit-dry-run-first` | Preflight edits before persistence | [configuration-api](../tests/configuration.cpp) · [configuration](../tests/configuration.py) · [instances](../tests/instances.cpp) · [patches](../tests/patches.py) | [#1536](https://github.com/arcships/rutis/issues/1536) |
+| `loader/apply-failure-rolls-back` | Restore the editable layer after failed apply | [versions](../tests/versions.cpp) · [subtrees](../tests/subtrees.cpp) · [configuration-api](../tests/configuration.cpp) | [#1536](https://github.com/arcships/rutis/issues/1536) · decision pending |
+| `loader/rows-gate-on-services` | Load only when all required services are ready | [core](../tests/core.cpp) · [providers](../tests/providers.py) · [policy](../tests/policy.cpp) · [lifetime](../tests/lifetime.cpp) | [#1540](https://github.com/arcships/rutis/issues/1540) |
+| `loader/services-by-name` | Replace providers by service name | [providers](../tests/providers.py) · [wire-python](../tests/wire_values.py) · [wire-node](../tests/wire_values.py) · [wire-go](../tests/wire_values.py) | [#1540](https://github.com/arcships/rutis/issues/1540) |
+| `loader/row-unload-leaves-nothing` | Release resources on row unload | [policy](../tests/policy.cpp) · [session-soak](../tests/session_soak.py) · [event-frames](../tests/event_frames.py) · [channels](../tests/channels.cpp) · [runtime-takeover](../tests/runtime_takeover.py) | [#1530](https://github.com/arcships/rutis/issues/1530) |
+| `loader/reload-all-or-nothing` | Recover from failed module reloads | [versions](../tests/versions.cpp) · [reload-py](../tests/reload.py) · [reload-node](../tests/reload.py) · [reload-bun](../tests/reload.py) · [reload-go](../tests/reload.py) | [#1537](https://github.com/arcships/rutis/issues/1537) · decision pending |
+| `loader/instance-edits-all-or-none` | Commit or roll back all instance edits | [instances](../tests/instances.cpp) · [configuration-api](../tests/configuration.cpp) · [subtrees](../tests/subtrees.cpp) | [#1538](https://github.com/arcships/rutis/issues/1538) |
+| `loader/instance-close-leaves-nothing` | Remove all descendants on instance close | [subtrees](../tests/subtrees.cpp) · [session-soak](../tests/session_soak.py) · [instances](../tests/instances.cpp) · [policy](../tests/policy.cpp) · [late-node](../tests/late_exports.py) · [late-cordis](../tests/late_exports.py) · [late-go](../tests/late_exports.py) · [late-bun](../tests/late_exports.py) | [#1538](https://github.com/arcships/rutis/issues/1538) |
+| `loader/remote-runtime-lease` | Enforce exclusive remote leases and takeover | [runtime-takeover](../tests/runtime_takeover.py) · [remote](../tests/remote.py) | [#1534](https://github.com/arcships/rutis/issues/1534) |
+| `host/stop-on-signal` | Shut down normally on termination signals | [stop-signals](../tests/signals.py) · [framework](../tests/framework.py) | [#1539](https://github.com/arcships/rutis/issues/1539) |
+| `host/killed-host-leaves-no-runtimes` | Clean up runtimes after the host is killed | [process-python](../tests/process_tree.py) · [process-node](../tests/process_tree.py) · [process-go](../tests/process_tree.py) · [framework](../tests/framework.py) | [#1539](https://github.com/arcships/rutis/issues/1539) |
+| `host/dev-failed-reload-keeps-old` | Retain working code on a failed dev reload | [versions](../tests/versions.cpp) · [reload-py](../tests/reload.py) · [reload-node](../tests/reload.py) · [reload-bun](../tests/reload.py) · [reload-go](../tests/reload.py) | [#1537](https://github.com/arcships/rutis/issues/1537) · decision pending |
+| `host/reload-config` | Replace the configuration atomically | [configuration](../tests/configuration.py) · [versions](../tests/versions.cpp) · [reload-py](../tests/reload.py) · [stop-signals](../tests/signals.py) | [#1537](https://github.com/arcships/rutis/issues/1537) |
+| `sdk/managed-timers` | Cancel managed timers and serialize asynchronous ticks | [promises](../tests/promises.cpp) · [managed-py](../tests/managed.py) · [managed-node](../tests/managed.py) · [managed-bun](../tests/managed.py) | [#1541](https://github.com/arcships/rutis/issues/1541) |

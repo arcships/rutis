@@ -1,0 +1,99 @@
+{
+  "format": 1,
+  "records": {
+    "Note": {
+      "id": "bigint",
+      "title": "string",
+      "picture?": "bytes",
+      "when": "instant",
+      "day": "date",
+      "time": "time",
+      "local": "datetime",
+      "amount": "decimal",
+      "owner": "uuid",
+      "tags": {
+        "set": "string"
+      },
+      "labels": {
+        "map": [
+          "int",
+          "string"
+        ]
+      },
+      "previous?": {
+        "nullable": "Note"
+      }
+    }
+  },
+  "errors": {
+    "MissingNote": {
+      "code": "NOTE_MISSING",
+      "data": "int"
+    }
+  },
+  "services": {
+    "notes": {
+      "type": "Notes",
+      "methods": {
+        "count": {
+          "kind": "sync",
+          "returns": "int"
+        },
+        "find": {
+          "kind": "async",
+          "args": [
+            "bigint"
+          ],
+          "returns": "Note",
+          "throws": [
+            "MissingNote"
+          ]
+        },
+        "save": {
+          "kind": "async",
+          "args": [
+            "Note",
+            {
+              "callback": {
+                "kind": "async",
+                "args": [
+                  "Note"
+                ],
+                "returns": "bool"
+              }
+            }
+          ],
+          "returns": "bool"
+        }
+      }
+    },
+    "cache": {
+      "type": "NoteCache",
+      "optional": true,
+      "methods": {
+        "latest": {
+          "kind": "sync",
+          "returns": {
+            "list": "Note"
+          }
+        }
+      }
+    }
+  },
+  "events": {
+    "note.changed": {
+      "kind": "sync",
+      "args": [
+        "Note"
+      ],
+      "returns": "bool"
+    },
+    "note.added": {
+      "kind": "async",
+      "args": [
+        "Note"
+      ],
+      "returns": "null"
+    }
+  }
+}

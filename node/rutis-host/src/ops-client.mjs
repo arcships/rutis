@@ -406,8 +406,9 @@ export class Host {
     invoke(() => this.#binding.fastEmit(this.handle, event, payload))
   }
 
-  registerService(service, handler) {
-    invoke(() => this.#binding.fastServiceRegister(this.handle, service, handler))
+  registerService(service, handler, methods) {
+    const args = methods?.length ? [JSON.stringify(methods)] : []
+    invoke(() => this.#binding.fastServiceRegister(this.handle, service, handler, ...args))
   }
 
   unregisterService(service) {

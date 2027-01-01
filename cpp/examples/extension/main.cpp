@@ -47,8 +47,12 @@ int main(int argc,char** argv) {
         reject(bad,"unsupported extension API: tools");
         bad=tools(closed);
         bad.runtimes["aaa"]=bad.runtimes.at("sample");
-        bad.runtimes["cpp"]=bad.runtimes.at("sample");
-        reject(bad,"duplicate runtime: cpp");
+        Extension reserved;
+        reserved.name="reserved";
+        reserved.runtimes["taken"]=bad.runtimes.at("sample");
+        builder.add(std::move(reserved));
+        bad.runtimes["taken"]=bad.runtimes.at("sample");
+        reject(bad,"duplicate runtime: taken");
         auto ext=tools(closed);
         ext.runtimes["aaa"]=ext.runtimes.at("sample");
         builder.add(ext);
@@ -56,6 +60,11 @@ int main(int argc,char** argv) {
         auto host=builder.build();
         host->check(argv[1]);
         host->load(argv[1]);
+        auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while (!host->status().at("services").contains("answer")) {
+            if (std::chrono::steady_clock::now()>=deadline) throw std::runtime_error("answer did not start");
+            host->poll(std::chrono::milliseconds(10));
+        }
         ensure(host->call("answer","get")==42);
         ensure(host->inspect().at("extensions").at("tools").at("api")==1);
         host->shutdown();

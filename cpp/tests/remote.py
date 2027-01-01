@@ -24,6 +24,8 @@ CLIENT = {"id": "client", "name": "py:reader"}
 EXTRA = """
 from rutis import define_plugin
 def apply(ctx, config):
+    if config["n"]==17:
+        assert ctx.use("clock").now()==42, "remote row inject"
     class Echo:
         def number(self): return config['n']
         async def ping(self): return await ctx.serial('time')
@@ -120,7 +122,7 @@ def node_links(root, secure=False):
             assert call(b,"reader.now")==42
         until(a,lambda state:"echo" not in state["services"])
         # Resolve a row on the other kernel using its local Python adapter.
-        foreign={"id":"foreign","name":"office:py:extra","config":{"n":17}}
+        foreign={"id":"foreign","name":"office:py:extra","inject":["clock"],"config":{"n":17}}
         hosted={"id":"main","rows":[connection,foreign]}
         with running(main,hosted,**opts) as (b,_):
             assert service(b,"echo")["services"]["echo"]=="foreign"

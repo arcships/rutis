@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fakeHost } from './fixtures/fake-host.mjs'
+import { localAddress } from './local.mjs'
 import { within } from './support.mjs'
 
 const runner = fileURLToPath(new URL('../src/runner.mjs', import.meta.url))
@@ -78,12 +79,14 @@ export default definePlugin({ apply(ctx) { ctx.provide('llm', { ask() { return 1
 // guarantee: sdk/error-codes
 // The host going away during a call: the call fails with what happened, in
 // plain words, and the code for programs (§4.3).
-test('a call in progress when the host disconnects fails with peer-gone', async () => {
+test('a call in progress when the host disconnects fails with peer-gone', async t => {
   const { createServer } = await import('node:net')
   const { tmpdir } = await import('node:os')
   const { Process } = await import('../src/client.mjs')
   const { ENDPOINT_PROTOCOL: version } = await import('../src/session.mjs')
-  const path = join(mkdtempSync(join(tmpdir(), 'rutis-texts-')), 'far.sock')
+  const directory = mkdtempSync(join(tmpdir(), 'rutis-texts-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const path = localAddress(join(directory, 'far.sock'))
   const server = createServer(socket => {
     socket.write(JSON.stringify({ op: 'hello', version, endpoint: 'host', capabilities: [] }) + '\n')
     let seen = ''

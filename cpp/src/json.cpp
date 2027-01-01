@@ -272,6 +272,8 @@ struct JsonWriter {
             if (out.find_first_of(".eE",start)==out.npos) out+=".0";
             return;
         }
+        case Value::Live: throw std::invalid_argument("live view requires an in-process call");
+        case Value::Buffer: throw std::invalid_argument("shared buffer requires an in-process call");
         case Value::Reference: throw std::invalid_argument("cannot serialize a live reference as JSON");
         case Value::Tagged: write(*v.data_.tag,depth+1); return;
         case Value::List: case Value::Record: break;

@@ -74,7 +74,7 @@ from .peer import UNDEFINED, AggregateError, AsyncListener, BindingError, LoadEr
 # plugin-values: a plugin definition this runtime handed over comes back to
 # be described (`plugins.read`) and loaded as a row's entry
 # (docs/design-plugin-values-2026-10-25.md §5).
-FEATURES = ["rows.v2", "hosts", "leaf", "scopes", "rows.announce", "plugin-values"]
+FEATURES = ["rows.v2", "hosts", "leaf", "scopes", "rows.announce", "plugin-values", "rows.default-scope"]
 # Test support, not part of the protocol: with RUTIS_TEST_INSPECT set, the
 # control method `inspect` reports what this runtime holds (rows, services,
 # host proxies, export slots, object handles, event listeners), so a test
@@ -414,7 +414,7 @@ class Row:
 
     def id(self, name: str) -> str:
         """The id of `name` as this row sees it."""
-        return scoped_id(name, self.isolate.get(name))
+        return scoped_id(name, self.isolate.get(name, self.isolate.get("")))
 
 
 class Context(sdk.Context):
@@ -1227,6 +1227,7 @@ class Runtime:
             "optional": plugin.optional,
             "provides": plugin.provides,
             "announces": plugin.announces,
+            **({"events": plugin.events} if plugin.events else {}),
             "version": None,
         }
 
@@ -1239,6 +1240,7 @@ class Runtime:
             "optional": plugin.optional,
             "provides": plugin.provides,
             "announces": plugin.announces,
+            **({"events": plugin.events} if plugin.events else {}),
             "version": _entry_point(module)[1],
         }
 

@@ -84,6 +84,7 @@ impl Frame {
     }
     fn declare<P: NativePlugin>(&self) -> Result<()> {
         let def = P::define();
+        def.validate(true)?;
         if self.text(self.target)? != def.name {
             return Err("native Rust module name mismatch".into());
         }
@@ -217,6 +218,7 @@ pub fn manifest<P: NativePlugin>() -> CString {
     let d = P::define();
     let mut info = d.manifest();
     info.as_object_mut().unwrap().remove("protocol");
+    info["capabilities"] = json!(crate::NATIVE_FEATURES);
     info["runtime"] = json!("rutis-rust-native:1");
     info["moduleApi"] = json!(1);
     info["stateVersion"] = json!(P::STATE_VERSION);
@@ -249,6 +251,26 @@ pub unsafe fn enter<P: NativePlugin>(ptr: *const Frame) -> i32 {
     let msg = CString::new(reason.replace('\0', "\\0")).unwrap();
     frame.raw(Op::Error, Some(&msg), None, 0);
     1
+}
+
+/// Export the versioned C entry and a read-only author-side manifest.
+#[macro_export]
+macro_rules! export_native {
+    ($ty:ty) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn rutis_native_v1(frame: *const $crate::native::Frame) -> i32 {
+            unsafe { $crate::native::enter::<$ty>(frame) }
+        }
+        #[no_mangle]
+        pub extern "C" fn rutis_native_manifest_v1() -> *const std::ffi::c_char {
+            static INFO: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
+            std::panic::catch_unwind(|| {
+                INFO.get_or_init(|| $crate::native::manifest::<$ty>())
+                    .as_ptr()
+            })
+            .unwrap_or(std::ptr::null())
+        }
+    };
 }
 
 #[cfg(test)]
@@ -340,24 +362,4 @@ mod tests {
         assert!(Example::migrate(1, saved.clone()).is_err());
         assert!(Example::migrate(3, saved).is_err());
     }
-}
-
-/// Export the versioned C entry and a read-only author-side manifest.
-#[macro_export]
-macro_rules! export_native {
-    ($ty:ty) => {
-        #[no_mangle]
-        pub unsafe extern "C" fn rutis_native_v1(frame: *const $crate::native::Frame) -> i32 {
-            unsafe { $crate::native::enter::<$ty>(frame) }
-        }
-        #[no_mangle]
-        pub extern "C" fn rutis_native_manifest_v1() -> *const std::ffi::c_char {
-            static INFO: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
-            std::panic::catch_unwind(|| {
-                INFO.get_or_init(|| $crate::native::manifest::<$ty>())
-                    .as_ptr()
-            })
-            .unwrap_or(std::ptr::null())
-        }
-    };
 }

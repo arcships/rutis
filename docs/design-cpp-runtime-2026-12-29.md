@@ -2,6 +2,8 @@
 
 [English](design-cpp-runtime-2026-12-29.en.md)
 
+> 本文保留当时的基线。使用这些结果前请核对[当前范围与验收方法](design-cpp-transition-2026-12-31.md)。
+
 实验性实现 · [#1522](https://github.com/arcships/rutis/issues/1522)
 
 ## 问题

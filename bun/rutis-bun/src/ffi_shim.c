@@ -1,4 +1,14 @@
+#ifdef _WIN32
+#include <windows.h>
+typedef unsigned long RutisThread;
+#define RUTIS_CURRENT_THREAD() GetCurrentThreadId()
+#define RUTIS_SAME_THREAD(a,b) ((a) == (b))
+#else
 #include <pthread.h>
+typedef pthread_t RutisThread;
+#define RUTIS_CURRENT_THREAD() pthread_self()
+#define RUTIS_SAME_THREAD(a,b) pthread_equal((a),(b))
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -35,7 +45,7 @@ typedef int32_t (*RutisSyncServiceFn)(
     RutisBytes *out_result
 );
 
-static pthread_t g_js_thread;
+static RutisThread g_js_thread;
 static int g_initialized = 0;
 static RutisSyncEventFn g_sync_event = NULL;
 static RutisAsyncEventFn g_async_event = NULL;
@@ -46,7 +56,7 @@ void rutis_bun_shim_init(
     void *async_event,
     void *sync_service
 ) {
-    g_js_thread = pthread_self();
+    g_js_thread = RUTIS_CURRENT_THREAD();
     g_sync_event = (RutisSyncEventFn)sync_event;
     g_async_event = (RutisAsyncEventFn)async_event;
     g_sync_service = (RutisSyncServiceFn)sync_service;
@@ -85,7 +95,7 @@ static int32_t rutis_bun_event_trampoline(
     RutisBytes *out_result
 ) {
     if (!g_initialized) return -1;
-    if (pthread_equal(pthread_self(), g_js_thread)) {
+    if (RUTIS_SAME_THREAD(RUTIS_CURRENT_THREAD(), g_js_thread)) {
         return g_sync_event(payload, payload_len, userdata, out_result);
     }
     uint8_t *copy = NULL;
@@ -107,7 +117,7 @@ static int32_t rutis_bun_service_trampoline(
     RutisBytes *out_result
 ) {
     if (!g_initialized) return -1;
-    if (pthread_equal(pthread_self(), g_js_thread)) {
+    if (RUTIS_SAME_THREAD(RUTIS_CURRENT_THREAD(), g_js_thread)) {
         return g_sync_service(method, method_len, payload, payload_len, userdata, out_result);
     }
     return -1;

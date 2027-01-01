@@ -14,7 +14,7 @@ import subprocess
 from cpp.project.editor import Editor, EditError
 
 p = subprocess.Popen(
-    ["target/ftlc/project/rutis-project.exe", "dev", "cpp/resident/example", "--project", "--stdio"],
+    ["target/ftlc/project/rutis-project.exe", "dev", "cpp/examples/development", "--project", "--stdio"],
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
 try:
     assert p.stdout.readline().startswith("rutis> ")

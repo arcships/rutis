@@ -2,6 +2,8 @@
 
 [English](design-cpp-core-2026-12-30.en.md)
 
+> 本文保留当时的基线。使用这些结果前请核对[当前范围与验收方法](design-cpp-transition-2026-12-31.md)。
+
 **状态**　2026-12-30，设计草案，原型已实现。**议题**　[#1522](https://github.com/arcships/rutis/issues/1522) 及 #1523、#1524、#1525，代码在 [PR #1526](https://github.com/arcships/rutis/pull/1526)。
 
 ## 决策

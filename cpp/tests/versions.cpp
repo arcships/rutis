@@ -1,3 +1,4 @@
+#include "checked.hpp"
 #include <rutis/host.hpp>
 #include <fstream>
 #include <iostream>
@@ -81,7 +82,10 @@ plugin=define_plugin(apply, inject=['marker','greeter'], provides={'reader':{'re
     expect(host.status()==initial,"check changed state");
     source("version3","raise RuntimeError('new apply failed')");
     rejects([&]{host.load(file,{"marker"});},"new apply failed");
-    expect(host.status()==initial,"rejected version changed status");
+    auto rejected=host.status();
+    expect(rejected.at("last_reload").at("retained")==true && rejected.at("last_reload").at("kind")=="ApplyFailed","missing reload rejection");
+    rejected.erase("last_reload");
+    expect(rejected==initial,"rejected version changed status");
     read("version1",3);
     source("version4","pass","['absent']");
     rejects([&]{host.load(file,{"marker"});},"lost a required service");
@@ -96,6 +100,7 @@ plugin=define_plugin(apply, inject=['marker','greeter'], provides={'reader':{'re
     host.load(file,{"marker"});
     read("version5",1);
     auto changed=host.status();
+    expect(!changed.contains("last_reload"),"stale reload rejection");
     expect(changed.at("rows").at("other")==initial.at("rows").at("other") &&
            changed.at("rows").at("reader")!=initial.at("rows").at("reader") &&
            changed.at("runtimes").size()==2,"wrong target set");
@@ -113,6 +118,6 @@ plugin=define_plugin(apply, inject=['marker','greeter'], provides={'reader':{'re
 }
 int main(int argc,char** argv) {
     if (argc!=3) return 2;
-    try {run(argv[1],argv[2]);}
+    try {RUTIS_CHECKED(run, argv[1],argv[2]);}
     catch (const std::exception& e) {std::cerr<<e.what()<<'\n'; return 1;}
 }

@@ -187,12 +187,16 @@ plugin = define_plugin(apply, inject=["weather"])
             provider["config"]["time"] = invalid
             save()
             assert message in request(child, "reload", ok=False)
-            assert request(child, "status") == changed, "rollback replaced a live instance"
+            retained = request(child, "status")
+            failure = retained.pop("last_reload")
+            assert failure["retained"] and message in failure["error"], failure
+            assert retained == changed, "rollback replaced a live instance"
             check_time(12)
         assert (here / "cleanups.txt").read_text().splitlines() == ["last", "first"] * 2
         provider["disabled"] = True
         save()
         waiting = request(child, "reload")
+        assert "last_reload" not in waiting, waiting
         assert waiting["rows"]["reader"]["missing"] == ["clock"], waiting
         assert "clock" not in waiting["services"]
         provider.pop("disabled")

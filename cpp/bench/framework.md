@@ -2,6 +2,8 @@
 
 [English](framework.en.md) · [逐条回归索引](guarantees.md) · [使用说明](../README.md)
 
+> 本文保留当时的基线。使用这些结果前请核对[当前范围与验收方法](../../docs/design-cpp-transition-2026-12-31.md)。
+
 本次比较使用 Windows 11 x64、FTLC 0.4.27、Python 3.14.10。基线是本轮开始时复制的 C++ 工作树，仓库 HEAD 为 `24855b06`，其中 C++ 工作树尚未提交。Rust 0.25.2 的承诺登记表提供行为对照，本轮未重跑 Rust。四个业务应用不参与。
 
 ## 编译

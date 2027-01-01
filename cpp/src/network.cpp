@@ -245,7 +245,7 @@ struct Wire final : Transport {
         }
         if (client && !start.starts_with("HTTP/1.1 101 ")) {
             if (start.starts_with("HTTP/1.1 403") || start.starts_with("HTTP/1.1 401")) throw Error("auth-rejected: upgrade refused");
-            if (start.starts_with("HTTP/1.1 426") || start.starts_with("HTTP/1.1 400")) throw Error("incompatible: upgrade refused");
+            if (start.starts_with("HTTP/1.1 426") || start.starts_with("HTTP/1.1 400")) throw Error("incompatible: upgrade refused, local protocol 5, upgrade the other endpoint");
             throw Error("upgrade failed");
         }
         if (!contains(lower(fields["connection"]),"upgrade") || lower(fields["upgrade"])!="websocket")
@@ -270,7 +270,7 @@ struct Wire final : Transport {
             key.size()!=24 || !key.ends_with("==") ||
             key.substr(0,22).find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")!=key.npos) {
             write_all("HTTP/1.1 426 Upgrade Required\r\nSec-WebSocket-Version: 13\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-            throw Error("incompatible: expected rutis.5");
+            throw Error("incompatible: expected rutis.5, upgrade the client SDK");
         }
         write_all("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: rutis.5\r\nSec-WebSocket-Accept: "+proof(key)+"\r\n\r\n");
         return row;
@@ -331,6 +331,7 @@ struct Wire final : Transport {
             if (op==8) {
                 close_session(n>=2 ? uint8_t(s[0])*256+uint8_t(s[1]) : 1000);
                 if (n>=2 && uint8_t(s[0])==15 && uint8_t(s[1])==163) throw Error("auth-rejected: identity");
+                if (n>=2 && uint8_t(s[0])==15 && uint8_t(s[1])==162) throw Error("replaced by a new connection");
                 throw Error("connection closed");
             }
             if (op==9) { frame(10,s); continue; }

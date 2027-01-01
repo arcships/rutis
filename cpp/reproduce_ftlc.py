@@ -69,6 +69,14 @@ def inputs(work, cache, offline):
         z.extractall(tool)
     with ZipFile(files["go"]) as z:
         z.extractall(tool)
+    # The Go SDK tests import goleak. Keep the Go tool offline even during
+    # the first build. The pinned inputs are also verified by go.sum.
+    proxy = tool / "go-proxy"
+    module = proxy / "go.uber.org/goleak/@v"
+    module.mkdir(parents=True)
+    (module / "v1.3.0.info").write_bytes(b'{"Version":"v1.3.0","Time":"2023-10-24T16:28:03Z"}')
+    for extension in ("mod", "zip"):
+        shutil.copyfile(files["goleak-" + extension], module / ("v1.3.0." + extension))
     node = next(tool.glob("node-v*-win-x64"))
     py = tool / "py"
     # A Windows venv launcher spawns another python.exe. Use the real
@@ -102,7 +110,7 @@ with tarfile.open(sys.argv[1], 'r:zst') as archive:
                HOME=str(home), USERPROFILE=str(home), TEMP=str(home), TMP=str(home),
                LOCALAPPDATA=str(home), APPDATA=str(home), GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_GLOBAL=os.devnull, GOTOOLCHAIN="local", GOENV="off", GOFLAGS="-buildvcs=false",
-               GOPATH=str(home / "go"), GOCACHE=str(home / "go-build"), GOPROXY="off",
+               GOPATH=str(home / "go"), GOCACHE=str(home / "go-build"), GOPROXY=proxy.as_uri(),
                NPM_CONFIG_CACHE=str(cache / "npm"), NPM_CONFIG_UPDATE_NOTIFIER="false")
     return env, py / "python.exe", node, source
 
@@ -110,15 +118,17 @@ with tarfile.open(sys.argv[1], 'r:zst') as archive:
 def snapshot(work):
     # No npm ci in a developer's checkout. No local build products in the private tree.
     for name in ("cpp", "python/rutis", "go/rutis", "node/rutis", "node/rutis-runtime",
-                 "specs/config-schema", "tests/fixtures/persisted"):
+                 "bun/rutis-bun", "swift/rutis", "specs/config-schema", "tests/fixtures/persisted", "crates/rutis-loader/tests/fixtures",
+                 "crates/rutis-bridge/src/runtime/testing","crates/rutis-host/tests/config"):
         shutil.copytree(ROOT / name, work / name, ignore=shutil.ignore_patterns(
-            "target", "node_modules", "__pycache__", "*.pyc", ".venv", ".git", ".rutis", "dist"))
+            "target", "archive", "node_modules", "__pycache__", "*.pyc", ".venv", ".git", ".rutis", ".build", ".swiftpm", "dist"))
     (work / "docs").mkdir()
-    for name in ("LICENSE", "docs/guarantees.en.md"):
+    for name in ("LICENSE", "docs/guarantees.en.md", "docs/guarantees.json", "Package.swift",
+                 "docs/design-cpp-transition-2026-12-31.md", "docs/design-cpp-transition-2026-12-31.en.md"):
         shutil.copyfile(ROOT / name, work / name)
 
 
-def run(work, cache, offline, experiments, log):
+def run(work, cache, offline, project, log, output_dir):
     snapshot(work)
     env, python, node, source = inputs(work, cache, offline)
     cc = env["FTLC"]
@@ -149,6 +159,8 @@ def run(work, cache, offline, experiments, log):
         step("Node dependencies", node/"node.exe", node/"node_modules/npm/bin/npm-cli.js",
              "ci", "--prefix", "node/rutis-runtime", "--ignore-scripts", "--omit=dev",
              "--no-audit", "--no-fund", *(["--offline"] if offline else []))
+        step("Node SDK test links", node/"node.exe", node/"node_modules/npm/bin/npm-cli.js",
+             "ci", "--prefix", "node/rutis", "--ignore-scripts", "--no-audit", "--no-fund", "--offline")
         step("Python SDK dependencies", python, "-c", "import websockets.sync.client")
         report["versions"] = {
             "ftlc": version,
@@ -157,10 +169,17 @@ def run(work, cache, offline, experiments, log):
             "node": step("Node", node/"node.exe", "--version").strip(),
             "go": step("Go", source.parent/"go/bin/go.exe", "version").strip(),
         }
+        step("Go SDK dependencies", source.parent/"go/bin/go.exe", "-C", "go/rutis", "mod", "download", "go.uber.org/goleak")
+        env["GOPROXY"] = "off"
         output = script("Release and host suite", "build_ftlc.py", "--release", "--test", timeout=1200)
-        groups = """extensions value core architecture promises native-async native embedding versions
-                    instances source-modules module-sdk packages plugin-workflow package-upgrade remote
-                    framework python-host dev-watch multilang go-host""".split()
+        groups = """extensions value core architecture promises subtrees lifetime native-async native embedding versions
+                    instances source-modules module-sdk packages transcripts plugin-workflow package-upgrade remote
+                    event-frames framework python-host dev-watch multilang go-host configuration-api configuration
+                    patches session-soak node-faults policy channels custom-channel discovery protocol-values wire-py wire-node wire-go
+                    telemetry runtime-takeover process-python process-node process-go stop-signals local-control
+                    events-python-python events-python-node-leaf events-node-python events-node-leaf-node events-go-python
+                    contract-types debug-py managed-py managed-node sdk-test-py sdk-test-node sdk-test-go
+                    reload-py reload-node reload-go cordis row-errors late-go late-node late-cordis""".split()
         required = groups + ["node_links wss", "remote go", "remote node", "runtime_lease", "devices"]
         passed = set(output.splitlines())
         for key in required:
@@ -168,14 +187,10 @@ def run(work, cache, offline, experiments, log):
                 raise SystemExit(f"Missing test result: {key}")
         report["host_tests"] = groups
         script("Toolchain guards", "tests/toolchain.py")
-        if experiments:
-            script("Resident build", "resident/build.py")
-            script("Resident tests", "tests/resident.py", "--python")
+        if project:
             script("Project build", "project/build.py", timeout=600)
             script("Project tests", "tests/project.py", "--python", "--report", "comparison.json")
             report["project"] = json.loads((work / "comparison.json").read_bytes())
-            script("Single worker", "preempt/build.py", "--auto", "--test",
-                   "--workers", "1", "--spares", "0", timeout=600)
         script("Package and cold invocation", "package_ftlc.py", "--out", SDK, "--demo-out", "demos")
         # Simulate the other Git checkout convention in the disposable copy.
         for name in ("LICENSE", "cpp/rust-sdk/LICENSE", "python/rutis/rutis/__init__.py"):
@@ -199,24 +214,26 @@ def run(work, cache, offline, experiments, log):
     check((work / (SDK+".sha256")).read_text().split()[0], report["sdk_sha256"], SDK)
     (work / "report.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf8")
     for name in (SDK, SDK+".sha256", "report.json"):
-        (work / name).replace(OUT / name)
+        (work / name).replace(output_dir / name)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true", help="require a primed download and npm cache")
-    parser.add_argument("--host-only", action="store_true", help="omit separate compiler experiments")
+    parser.add_argument("--host-only", action="store_true", help="omit the separate project editor")
+    parser.add_argument("--out", type=Path, default=OUT, help="output and temporary build directory")
     parser.add_argument("--cache", type=Path, default=OUT/"cache")
     args = parser.parse_args()
     if os.name != "nt" or platform.machine().lower() not in ("amd64", "x86_64") or sys.maxsize < 2**32:
         parser.error("requires Windows x64 and 64-bit Python")
     if sys.version_info < (3, 12) or not shutil.which("git"):
         parser.error("requires Python 3.12+ and Git")
-    OUT.mkdir(parents=True, exist_ok=True)
-    print("Log:", OUT / "build.log", flush=True)
-    with tempfile.TemporaryDirectory(dir=OUT) as tmp, (OUT/"build.log").open("w", encoding="utf8") as log:
-        run(Path(tmp), args.cache.resolve(), args.offline, not args.host_only, log)
-    print("PASS verified upstream, tests and SDK", OUT / SDK)
+    out=args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    print("Log:", out / "build.log", flush=True)
+    with tempfile.TemporaryDirectory(dir=out) as tmp, (out/"build.log").open("w", encoding="utf8") as log:
+        run(Path(tmp), args.cache.resolve(), args.offline, not args.host_only, log, out)
+    print("PASS verified upstream, tests and SDK", out / SDK)
 
 
 if __name__ == "__main__":

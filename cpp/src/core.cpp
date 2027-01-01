@@ -1,4 +1,5 @@
 #include "dependencies.hpp"
+#include "telemetry.hpp"
 #include "reload.hpp"
 #include "native.hpp"
 #include <deque>
@@ -10,14 +11,22 @@
 namespace rutis {
 namespace {
 using namespace detail;
+struct RequiredUnavailable : std::runtime_error {
+    std::string service;
+    RequiredUnavailable(const std::string& name,const std::string& message)
+        : std::runtime_error(message),service(name) {}
+};
+// Nested owner/worker callbacks restore the prior cancellation context.
+thread_local const void* cleaning_owner=nullptr;
+thread_local const Core::Call* running_call=nullptr;
+struct CallScope {
+    const Core::Call* saved=running_call;
+    explicit CallScope(const Core::Call* current) {running_call=current;}
+    ~CallScope() {running_call=saved;}
+};
 bool same(const Plugin& a, const Plugin& b) {
-#ifdef RUTIS_FTLC_FIBERS
-    if (a.native_cpu_percent!=b.native_cpu_percent) return false;
-#ifndef RUTIS_FTLC_AUTO
-    if (a.native_migratable!=b.native_migratable) return false;
-#endif
-#endif
-    return a.state_family==b.state_family && a.state_version==b.state_version && a.host_adapter==b.host_adapter && a.revision == b.revision && a.config == b.config && a.inject == b.inject &&
+    return a.definition==b.definition && a.plugin_name==b.plugin_name && a.scope==b.scope &&
+           a.state_family==b.state_family && a.state_version==b.state_version && a.host_adapter==b.host_adapter && a.revision == b.revision && a.config == b.config && a.inject == b.inject &&
            a.optional == b.optional && a.isolate == b.isolate &&
            a.provides == b.provides && a.announces == b.announces;
 }
@@ -34,6 +43,7 @@ std::string describe(std::exception_ptr error) {
 struct Disposer::Record {
     std::once_flag once;
     Cleanup cleanup;
+    std::string registered_at;
     std::exception_ptr error;
 };
 Disposer::Disposer(Cleanup cleanup) : record_(std::make_shared<Record>()) {
@@ -49,12 +59,25 @@ void Disposer::dispose() const {
     if (record->error) std::rethrow_exception(record->error);
 }
 
+// Shared only by the owner while preparing a transaction. Cleanup errors
+// from an unrelated retiring generation must not change its outcome.
+struct Trial {
+    size_t pending=0;
+    std::vector<std::string> failures;
+};
 struct Context::Lifetime {
+    std::shared_ptr<Trial> trial;
     Core::Impl* core = nullptr; // only dereferenced on the owner through mailbox
     std::shared_ptr<Mailbox> mailbox;
     Plugin spec;
     uint64_t generation = 0;
     std::vector<Disposer> effects;
+    std::mutex site_mutex;
+    std::string cleaning_at;
+    std::string location() {
+        std::lock_guard guard(site_mutex);
+        return cleaning_at.empty()?std::string{}:" registered at "+cleaning_at;
+    }
     std::vector<Cleanup> unsubscribe;
     Json saved;
     uint64_t previous=0;
@@ -63,7 +86,8 @@ struct Context::Lifetime {
     std::map<std::string, uint64_t> bindings;
     Names exports;
     std::map<std::string,uint64_t> methods;
-    std::map<std::string,std::shared_ptr<Service>> staged;
+    std::map<std::string,std::shared_ptr<Service>> staged,owned;
+    Names failed_reads;
     struct Entry {
         std::string owner;
         uint64_t generation;
@@ -76,6 +100,7 @@ struct Context::Lifetime {
     struct Job {
         Cleanup work;
         std::function<void(std::exception_ptr)> finish;
+        std::shared_ptr<Executor> executor;
     };
     std::deque<Job> jobs;
     std::weak_ptr<Lifetime> waiting;
@@ -96,22 +121,36 @@ struct Context::Lifetime {
         parents.clear();
     }
     void cleanup() {
+        auto previous_owner=cleaning_owner;
+        cleaning_owner=this;
         while (!effects.empty()) {
             auto item=std::move(effects.back());
             effects.pop_back();
+            {
+                std::lock_guard guard(site_mutex);
+                cleaning_at=item.record_?item.record_->registered_at:std::string{};
+            }
             try { item.dispose(); }
             catch (...) { failures.push_back(spec.id + ": cleanup failed: " + reason()); }
         }
+        {
+            std::lock_guard guard(site_mutex);
+            cleaning_at.clear();
+        }
+        cleaning_owner=previous_owner;
     }
 };
 
 struct Core::Impl {
+    std::shared_ptr<detail::Recorder> recorder;
     struct Row {
         Plugin spec;
         Diagnostic diag;
         std::shared_ptr<Context::Lifetime> life;
         Json saved = nullptr;
-        uint64_t previous = 0;
+        uint64_t previous = 0, failed_at = 0;
+        bool refused=false;
+        std::map<std::string,uint64_t> rejected = {};
     };
     using Life = Context::Lifetime;
     using Instance = std::shared_ptr<Life>;
@@ -120,12 +159,15 @@ struct Core::Impl {
     std::shared_ptr<Executor> workers;
     Subscribe subscribe;
     Dispatch events;
+    Observe observe;
     explicit Impl(std::shared_ptr<Executor> executor)
         : workers(executor ? std::move(executor) : std::make_shared<Workers>()) {}
     std::map<uint64_t,Instance> retiring_jobs;
     std::map<std::string,size_t> stopping_rows;
     size_t active=0, completed=0;
-    std::chrono::milliseconds call_timeout{1000};
+    std::chrono::milliseconds call_timeout{0};
+    std::vector<std::weak_ptr<Call>> deadlines;
+    std::chrono::steady_clock::time_point stop_deadline=std::chrono::steady_clock::time_point::max();
     Cleanup pump,turn;
     using Clock = std::chrono::steady_clock;
     using Millis = std::chrono::milliseconds;
@@ -137,17 +179,10 @@ struct Core::Impl {
         life->busy=true;
         ++active;
         auto execute=[life,task]() mutable {
+            CallScope reset(nullptr);
             auto& job=*task;
             std::exception_ptr error;
-#ifdef RUTIS_FTLC_FIBERS
-            // Retiring jobs have a cancelled token by construction. Let their
-            // disposers run normally even in unwind-enabled plugin code.
-            fiber_configure(life->closing.load() ? nullptr : life->cancelled.get(),&life->spec);
-#endif
             try { job.work(); } catch (...) { error=std::current_exception(); }
-#ifdef RUTIS_FTLC_FIBERS
-            fiber_configure(nullptr,nullptr);
-#endif
             job.work={};
             if (!life->mailbox->post([life,finish=std::move(job.finish),error] {
                 auto& core=*life->core;
@@ -158,7 +193,8 @@ struct Core::Impl {
                 core.try_cleanup(life);
             })) life->abandon();
         };
-        try { workers->submit(std::move(execute)); }
+        auto executor=task->executor ? task->executor : workers;
+        try { executor->submit(std::move(execute)); }
         catch (...) {
             // A rejecting executor has not acquired the job. Complete it
             // through the owner mailbox just like a worker-side exception.
@@ -173,13 +209,15 @@ struct Core::Impl {
             });
         }
     }
-    void enqueue(const Instance& life,Cleanup work,std::function<void(std::exception_ptr)> finish) {
-        life->jobs.push_back({std::move(work),std::move(finish)});
+    void enqueue(const Instance& life,Cleanup work,std::function<void(std::exception_ptr)> finish,
+                 std::shared_ptr<Executor> executor={}) {
+        life->jobs.push_back({std::move(work),std::move(finish),std::move(executor)});
         run(life);
     }
     // Drain a snapshot of ready messages. In particular an interval or a
     // constantly posting worker cannot keep the loop in this turn forever.
     void ready() {
+        expire_calls();
         for (unsigned i=0;i<256 && mailbox->pump(Millis(0));++i) {}
         settle();
     }
@@ -194,14 +232,23 @@ struct Core::Impl {
             }
         }
     }
-#ifdef RUTIS_RESIDENT
-    std::function<std::string(const char*)> unavailable;
-#endif
     std::map<std::string, Row> rows;
     using Services = std::map<std::string, Entry>;
     Services services;
     const Services* retiring = nullptr;
-    Dependencies edges;
+    Dependencies edges{true};
+    std::string select_binding(const Plugin& spec,const std::string& name) const {
+        if (spec.scope.empty()) return key(spec,name);
+        auto keys=binding_keys(spec,name);
+        for (auto& candidate : keys) if (services.contains(candidate)) return candidate;
+        return keys.back();
+    }
+    bool bound_to(const std::string& id,const std::string& service) const {
+        auto row=rows.find(id);
+        if (row==rows.end() || !row->second.life) return false;
+        auto& spec=row->second.life->spec;
+        return spec.scope.empty() || key(spec,service.substr(0,service.find('\0')))==service;
+    }
     std::map<uint64_t,std::string> started;
     std::vector<std::string> errors;
     std::deque<std::string> queue;
@@ -242,9 +289,6 @@ struct Core::Impl {
         // old generation until the transaction actually commits.
         if (kind!=Operation::Update && running.contains(id))
             for (auto& item : running.at(id)) if (auto flag=item.lock()) flag->store(true);
-#ifdef RUTIS_FTLC_AUTO
-        if (kind!=Operation::Update) fiber_io_wake();
-#endif
         if (operations.empty()) mailbox->post([]{});
         operations.push_back({std::move(id),kind,std::move(value),result});
         return result;
@@ -253,7 +297,8 @@ struct Core::Impl {
         Context owner;
         Clock::time_point due;
         std::chrono::milliseconds delay;
-        Cleanup callback;
+        std::shared_ptr<Cleanup> callback;
+        std::shared_ptr<std::atomic_bool> cancelled;
         bool repeat;
     };
     std::map<uint64_t,Timer> timers;
@@ -275,10 +320,14 @@ struct Core::Impl {
             }
             auto finish=[this,id,life,delay=timer.delay](std::exception_ptr error) {
                 if (error) errors.push_back(life->spec.id+": timer failed: "+describe(error));
-                if (auto item=timers.find(id); item!=timers.end()) item->second.due=Clock::now()+delay;
+                if (auto item=timers.find(id); item!=timers.end()) {
+                    auto now=Clock::now();
+                    auto left=std::chrono::duration_cast<Millis>(Clock::time_point::max()-now);
+                    item->second.due=delay>left ? Clock::time_point::max() : now+delay;
+                }
             };
-            auto work=[life,fn=std::move(timer.callback)] {
-                if (!life->cancelled->load()) fn();
+            auto work=[life,fn=std::move(timer.callback),cancelled=timer.cancelled] {
+                if (!life->cancelled->load() && !cancelled->load()) (*fn)();
             };
             if (!life->spec.host_adapter) enqueue(life,std::move(work),finish);
             else {
@@ -288,7 +337,8 @@ struct Core::Impl {
         }
     }
     std::map<std::string,Diagnostic>* journal = nullptr;
-    uint64_t serial = 0, checked = 0;
+    std::shared_ptr<Trial> trial;
+    uint64_t serial = 0, checked = 0, publication_epoch=1;
     bool changing = false;
     std::vector<std::string> invoking;
     struct Guard {
@@ -310,6 +360,12 @@ struct Core::Impl {
         if (it==services.end() || (expected && expected!=it->second.generation)) return nullptr;
         return &it->second;
     }
+    const Entry* service_lookup(const std::string& name,uint64_t gen) const {
+        detail::Measure measured(recorder,detail::Phase::lookup);
+        auto found=lookup(name,gen,false);
+        if (!found) measured.end(detail::Outcome::error);
+        return found;
+    }
     const Entry* binding(const Life& life,const std::string& name) const {
         auto bound=life.bindings.find(name);
         if (bound==life.bindings.end()) return nullptr;
@@ -318,9 +374,36 @@ struct Core::Impl {
     }
     static void complete(const std::shared_ptr<Call>& result,std::exception_ptr error) {
         if (result->done.load()) return;
+        if (error) result->cancelled->store(true);
         result->exception=error;
         if (error) result->error=describe(error);
         result->done=true;
+    }
+    static void timeout_call(const std::shared_ptr<Call>& result) {
+        if (result->done.load()) return;
+        // An expiring owner claims a queued job before its worker can start it.
+        const bool running=result->entered.exchange(true);
+        complete(result,std::make_exception_ptr(std::runtime_error(running ?
+            "native call timed out (outcome unknown)" : "native call timed out (not started)")));
+    }
+    void expire_calls() {
+        const auto now=Clock::now();
+        bool notify=false;
+        std::erase_if(deadlines,[&](auto& weak) {
+            auto result=weak.lock();
+            if (!result || result->done.load()) return true;
+            if (result->cancelled->load()) {
+                bool entered=result->entered.exchange(true);
+                complete(result,std::make_exception_ptr(std::runtime_error(entered?
+                    "call cancelled (outcome unknown)":"call cancelled (not started)")));
+            } else {
+                if (result->deadline>now) return false;
+                timeout_call(result);
+            }
+            notify=true;
+            return true;
+        });
+        if (notify) mailbox->notify();
     }
     void invoke_native(const Instance& life,const Instance& caller,const std::shared_ptr<Service>& service,
                        const std::string& method,const Json& args,const std::shared_ptr<Call>& result) {
@@ -338,7 +421,9 @@ struct Core::Impl {
         auto value=std::make_shared<Json>();
         life->calls.insert(result);
         enqueue(life,[life,service,value,method,args,retained,result] {
-            if (result->done.load()) return;
+            if (result->entered.exchange(true) || result->done.load()) return;
+            if (result->cancelled->load()) throw std::runtime_error("call cancelled (not started)");
+            CallScope scope(result.get());
             if (!retained && life->cancelled->load()) throw std::runtime_error("plugin cancelled");
             *value=service->invoke(method,args);
         },[life,caller,result,value](std::exception_ptr error) {
@@ -350,23 +435,29 @@ struct Core::Impl {
             if (result->done.load()) return;
             result->value=std::move(*value);
             complete(result,error);
-        });
+        },service->executor);
     }
     void route(const std::string& name,const std::string& method,const Json& args,const Entry* entry,
                const Instance& caller,const std::shared_ptr<Call>& result,bool async) {
         auto service=entry->service;
-        if (!service->methods.contains(method))
+        if (!service->dynamic && !service->methods.contains(method))
             throw std::runtime_error(name.substr(0,name.find('\0'))+" has no method "+method);
         if (!args.is_array()) throw std::invalid_argument("arguments must be an array");
         auto life=entry->provider.lock();
         if (!life || !life->alive || life->cleaning) throw std::runtime_error("plugin context expired");
-        ++life->methods[name.substr(0,name.find('\0'))+"."+method];
+        // Per-generation diagnostics are constrained to declared methods.
+        if (recorder && service->methods.contains(method)) {
+            auto label=name.substr(0,name.find('\0'))+"."+method;
+            if (life->methods.size()<256 || life->methods.contains(label)) ++life->methods[label];
+        }
         if (invoking.size()>=64) throw std::runtime_error("call chain too deep");
         if (life->spec.host_adapter) {
+            CallScope current(result.get());
+            result->entered=true;
             if (async && service->start) {
                 std::weak_ptr<Life> weak=life;
                 life->calls.insert(result);
-                AsyncSink sink{[result]{return result->done.load();},
+                AsyncSink sink{[result]{return result->done.load() || result->cancelled->load();},
                     [weak,result](Json value,std::exception_ptr error) {
                         if (auto p=weak.lock()) p->calls.erase(result);
                         if (result->done.load()) return;
@@ -390,28 +481,50 @@ struct Core::Impl {
         if (!entry) {
             const char* suffix=" is not available";
             auto message = "service "+name.substr(0,name.find('\0'));
-#ifdef RUTIS_RESIDENT
-            if (unavailable) throw std::runtime_error(message+unavailable(suffix));
-#endif
             throw std::runtime_error(message+suffix);
         }
         route(name,method,args,entry,caller,result,async);
     }
     std::shared_ptr<Call> dispatch(const std::string& name,const std::string& method,const Json& args,
-                                    const Entry* entry,const Instance& caller={},bool async=false) {
+                                    const Entry* entry,const Instance& caller={},bool async=false,
+                                    std::shared_ptr<const Caller> peer={}) {
         auto result=std::make_shared<Call>();
+        if (caller) {
+            auto who=std::make_shared<Caller>();
+            auto ctx=Context(caller);
+            auto& spec=caller->spec;
+            who->owner=spec.id;
+            who->row=spec.definition.empty() ? spec.id : spec.definition;
+            who->plugin=spec.plugin_name.empty() ? "native:"+spec.id : spec.plugin_name;
+            who->scope=spec.scope;
+            who->generation=caller->generation;
+            who->cleanup=caller->closing.load();
+            who->active=[ctx]{return ctx.active();};
+            who->effect=[ctx](Cleanup cleanup){return ctx.effect(std::move(cleanup));};
+            result->caller=std::move(who);
+        } else result->caller=std::move(peer);
+        if (call_timeout.count()) result->deadline=Clock::now()+call_timeout;
+        if (caller && caller->closing) result->deadline=std::min(result->deadline,stop_deadline);
         try { call(name,method,args,entry,caller,result,async); }
         catch (...) { complete(result,std::current_exception()); }
+        if ((async || result->deadline!=Clock::time_point::max()) && !result->done.load()) {
+            if (deadlines.size()>=256) expire_calls();
+            deadlines.emplace_back(result);
+        }
         return result;
     }
     Json wait(const std::shared_ptr<Call>& result) {
-        auto deadline=Clock::now()+call_timeout;
+        auto deadline=std::min(stop_deadline,result->deadline);
+        if (call_timeout.count()) deadline=std::min(deadline,Clock::now()+call_timeout);
         while (!result->done.load()) {
-            if (call_timeout.count() && Clock::now()>=deadline) {
-                complete(result,std::make_exception_ptr(std::runtime_error("native call timed out")));
+            if (Clock::now()>=deadline) {
+                timeout_call(result);
                 break;
             }
             mailbox->pump(Millis(1));
+            if (stopping && stop_deadline==Clock::time_point::max() && !result->done.load()) {
+                complete(result,std::make_exception_ptr(std::runtime_error("plugin cancelled")));
+            }
             if (!changing && !result->done.load()) {
                 if (pump) pump();
                 if (invoking.empty()) turn();
@@ -419,11 +532,13 @@ struct Core::Impl {
         }
         return result->get();
     }
-    Json call_sync(const std::string& name,const std::string& method,const Json& args,uint64_t expected=0) {
-        return wait(dispatch(name,method,args,lookup(name,expected,false)));
+    Json call_sync(const std::string& name,const std::string& method,const Json& args,uint64_t expected=0,
+                   std::shared_ptr<const Caller> peer={}) {
+        return wait(dispatch(name,method,args,service_lookup(name,expected),{},false,std::move(peer)));
     }
     void publish(Row& row,State state) {
         row.diag.state=state;
+        if (observe) observe(row.spec.id,row.diag);
         if (!row.spec.observe) return;
         if (!row.spec.host_adapter && row.life) {
             auto life=row.life;
@@ -438,6 +553,11 @@ struct Core::Impl {
     std::map<std::string,std::shared_ptr<Completion>> pending_disposals;
     void finish_stop(const Instance& life) {
         auto& id=life->spec.id;
+        if (life->trial) {
+            auto& batch=*life->trial;
+            --batch.pending;
+            batch.failures.insert(batch.failures.end(),life->failures.begin(),life->failures.end());
+        }
         for (auto& failure : life->failures) errors.push_back(failure);
         if (auto it=pending_disposals.find(id);it!=pending_disposals.end()) {
             auto& result=*it->second;
@@ -470,8 +590,11 @@ struct Core::Impl {
     void try_cleanup(const Instance& life) {
         if (!life->closing || life->cleaning || life->busy || !life->jobs.empty() || life->children) return;
         life->cleaning=true;
-        auto cleanup=[life] {
+        auto cleanup=[life,metrics=recorder] {
+            detail::Measure measured(metrics,detail::Phase::cleanup);
+            auto before=life->failures.size();
             life->cleanup();
+            measured.end(before==life->failures.size()?detail::Outcome::ok:detail::Outcome::error);
             if (life->validated && life->spec.observe) {
                 try { life->spec.observe({State::disposed,{},{},life->generation}); }
                 catch (...) { life->failures.push_back(life->spec.id+": observer failed: "+reason()); }
@@ -491,15 +614,10 @@ struct Core::Impl {
         auto life=row.life;
         started.erase(life->generation);
         life->closing=true;
+        if (life->trial) ++life->trial->pending;
         for (auto& off : life->unsubscribe) off();
         life->unsubscribe.clear();
         life->cancelled->store(true);
-#ifdef RUTIS_FTLC_AUTO
-        fiber_io_wake();
-#endif
-#ifdef RUTIS_FTLC_FIBERS
-        fiber_wake();
-#endif
         for (auto& call : life->calls)
             complete(call,std::make_exception_ptr(std::runtime_error("plugin cancelled")));
         if (life->outbound)
@@ -539,6 +657,7 @@ struct Core::Impl {
         if (queued.insert(id).second) queue.push_back(id);
     }
     void changed(const std::string& service) {
+        ++publication_epoch;
         for (auto& id : edges.users(service)) schedule(id);
     }
     void remove(Context::Lifetime& life, const std::string& name, uint64_t generation=0) {
@@ -559,7 +678,7 @@ struct Core::Impl {
             if (!life) continue;
             for (auto& name : life->exports)
                 for (auto& user : edges.users(name))
-                    if (rows.at(user).life && dirty.insert(user).second) todo.push_back(user);
+                    if (bound_to(user,name) && dirty.insert(user).second) todo.push_back(user);
         }
         for (auto& id : invoking)
             if (dirty.contains(id)) throw std::runtime_error("cannot unload a row on its own call chain: " + id);
@@ -632,7 +751,7 @@ struct Core::Impl {
             auto& missing=draft->missing[id];
             if (draft->inactive) continue;
             for (auto& name : current.spec.inject) {
-                auto it=services.find(key(current.spec,name));
+                auto it=services.find(select_binding(current.spec,name));
                 if (it==services.end()) throw std::runtime_error("candidate lost a required service");
                 if (draft->ids.contains(it->second.owner)) ++missing;
             }
@@ -675,7 +794,7 @@ struct Core::Impl {
             }
             draft->publications.emplace(k,Entry{id,++serial,item,life});
             for (auto& user : edges.users(k)) {
-                if (!draft->ids.contains(user)) continue;
+                if (!draft->ids.contains(user) || !bound_to(user,k)) continue;
                 auto old=services.find(k);
                 if (old==services.end() || !draft->ids.contains(old->second.owner)) continue;
                 if (!--draft->missing.at(user)) start(candidates.at(user),true);
@@ -683,7 +802,7 @@ struct Core::Impl {
         }
         for (auto& k : rows.at(id).life->exports) {
             if (life->staged.contains(k)) continue;
-            for (auto& user : edges.users(k)) if (draft->ids.contains(user)) {
+            for (auto& user : edges.users(k)) if (draft->ids.contains(user) && bound_to(user,k)) {
                 discard(draft,"candidate lost a required service");
                 return;
             }
@@ -743,8 +862,19 @@ struct Core::Impl {
             resolve(id,"plugin cancelled");
             return;
         }
+        // Only a failed strict read can turn an apply error into waiting.
+        // A successful apply whose inputs have changed cannot be published.
         bool lost=false;
-        for (auto& name : spec.inject)
+        if (error) {
+            try { std::rethrow_exception(error); }
+            catch (const RowRefused&) { row.refused=true; }
+            catch (const RequiredUnavailable& missing) {
+                if (life->failed_reads.contains(missing.service) && spec.inject.contains(missing.service)) {
+                    row.rejected[missing.service]=life->bindings.at(missing.service);
+                    lost=true;
+                }
+            } catch (...) {}
+        } else for (auto& name : spec.inject)
             if (!lookup(key(spec,name),life->bindings.at(name),false)) lost=true;
         std::string message=error ? describe(error) : "";
         for (auto& [k,item] : life->staged) {
@@ -760,6 +890,7 @@ struct Core::Impl {
             if (lost) schedule(id);
             else {
                 row.diag.error=message;
+                row.failed_at=serial;
                 publish(row,State::failed);
                 resolve(id,message);
             }
@@ -773,10 +904,12 @@ struct Core::Impl {
     }
 
     void start(Row& row,bool candidate=false) {
+        row.refused=false;
         auto& spec=row.spec;
         row.diag={State::starting,{},{},++serial};
         auto life=std::make_shared<Life>();
         life->core=this;
+        if (!candidate && journal) life->trial=trial;
         life->mailbox=mailbox;
         life->spec=spec;
         life->saved=std::move(row.saved);
@@ -788,7 +921,11 @@ struct Core::Impl {
         if (spec.host_adapter) publish(row,State::starting);
         for (auto* deps : {&spec.inject,&spec.optional}) {
             for (auto& name : *deps) {
-                auto k=key(spec,name);
+                auto k=select_binding(spec,name);
+                // Cleanup and late callbacks resolve the original binding even
+                // if a more local provider has appeared in the meantime.
+                if (!spec.scope.empty() && k.size()>name.size())
+                    life->spec.isolate[name]=k.substr(name.size()+1);
                 auto entry=services.find(k);
                 if (candidate) {
                     auto& draft=*updating.at(spec.id);
@@ -804,7 +941,7 @@ struct Core::Impl {
             }
         }
         bool check_only=candidate && updating.at(spec.id)->inactive;
-        auto work=[life,check_only] {
+        auto work=[life,check_only,metrics=recorder] {
             auto& p=life->spec;
             if (!p.host_adapter && p.validate_config) p.validate_config(p.config);
             if (check_only) return;
@@ -813,7 +950,9 @@ struct Core::Impl {
                 try { p.observe({State::starting,{},{},life->generation}); }
                 catch (...) { life->failures.push_back(p.id+": observer failed: "+reason()); }
             }
+            detail::Measure measured(metrics,detail::Phase::apply);
             if (!life->cancelled->load()) p.apply(Context(life),p.config);
+            if (life->cancelled->load()) measured.end(detail::Outcome::cancelled);
         };
         if (!spec.host_adapter) enqueue(life,std::move(work),[this,life](std::exception_ptr error) {
             applied(life,error);
@@ -834,9 +973,23 @@ struct Core::Impl {
             auto found = rows.find(id);
             if (found==rows.end()) continue;
             auto& row = found->second;
-            if (row.life) {
+            if (!row.life && row.diag.state==State::failed) {
+                // Removal alone, optionals and unrelated publications never retry.
+                // A fresh required publication wakes the row once.
                 for (auto& name : row.spec.inject) {
-                    auto provider = services.find(key(row.spec,name));
+                    auto entry=services.find(select_binding(row.spec,name));
+                    if (entry!=services.end() && entry->second.generation>row.failed_at) {
+                        if (journal) journal->try_emplace(id,row.diag);
+                        row.diag.state=State::waiting;
+                        row.diag.error.clear();
+                        break;
+                    }
+                }
+            }
+            if (row.life) {
+                if (row.life->starting) continue;
+                for (auto& name : row.spec.inject) {
+                    auto provider = services.find(select_binding(row.spec,name));
                     if (provider==services.end() || provider->second.generation!=row.life->bindings.at(name)) {
                         invalidate({id});
                         break;
@@ -847,8 +1000,13 @@ struct Core::Impl {
                 if (journal) journal->try_emplace(id,row.diag);
                 auto& missing = row.diag.missing;
                 missing.clear();
-                for (auto& name : row.spec.inject)
-                    if (!services.contains(key(row.spec,name))) missing.insert(name);
+                for (auto& name : row.spec.inject) {
+                    auto provider=services.find(select_binding(row.spec,name));
+                    auto rejected=row.rejected.find(name);
+                    if (provider==services.end() || (rejected!=row.rejected.end() && rejected->second==provider->second.generation))
+                        missing.insert(name);
+                    else row.rejected.erase(name);
+                }
                 if (missing.empty()) start(row);
                 else { publish(row,State::waiting); resolve(id); }
             }
@@ -894,12 +1052,13 @@ struct Core::Impl {
             parked.insert(rows.extract(id));
         }
         if (commit) {
+            trial=std::make_shared<Trial>();
             journal = &previous;
             retiring = &old_services;
         }
         struct Reset {
             Impl& core;
-            ~Reset() { core.retiring=nullptr; core.journal=nullptr; }
+            ~Reset() { core.retiring=nullptr; core.journal=nullptr; core.trial.reset(); }
         } reset{*this};
         try {
             for (auto& spec : desired) {
@@ -923,7 +1082,7 @@ struct Core::Impl {
             if (!commit) return;
             if (boot) drain(Millis(15));
             else if (!previous.empty()) {
-                auto deadline=Clock::now()+Millis(1000);
+                auto deadline=Clock::now()+Millis(30000);
                 while (std::any_of(previous.begin(),previous.end(),[&](auto& item){
                     auto& life=rows.at(item.first).life;
                     return life && life->starting && !life->spec.host_adapter;
@@ -935,7 +1094,7 @@ struct Core::Impl {
             }
             journal = nullptr;
             for (auto& [id,row] : rows)
-                if (row.diag.state==State::failed && (added.contains(id) || previous.contains(id)))
+                if (row.diag.state==State::failed && !(boot && row.refused) && (added.contains(id) || previous.contains(id)))
                     throw std::runtime_error(id + ": " + row.diag.error);
             if (*commit) (*commit)();
         } catch (...) {
@@ -956,12 +1115,24 @@ struct Core::Impl {
             }
             rows.merge(parked);
             services.merge(old_services);
+            auto end=Clock::now()+Millis(10000);
+            while (trial->pending && Clock::now()<end) mailbox->pump(Millis(1));
+            if (trial->pending || !trial->failures.empty()) {
+                std::string message="RollbackFailed: "+reason();
+                for (auto& failure : trial->failures) message+=" | "+failure;
+                if (trial->pending) message+=" | candidate cleanup still running";
+                throw std::runtime_error(message);
+            }
             throw;
         }
+        for (auto& [id,prior] : previous) if (auto& life=rows.at(id).life) life->trial.reset();
         retire(parked,dirty);
     }
 };
 
+std::shared_ptr<const Caller> Context::caller() {
+    return running_call ? running_call->caller : nullptr;
+}
 Context::Context(const std::shared_ptr<Lifetime>& life) : life_(life) {}
 std::shared_ptr<Context::Lifetime> Context::lock() const {
     auto life = life_.lock();
@@ -977,7 +1148,13 @@ Disposer Context::timer(std::chrono::milliseconds delay,Cleanup callback,bool re
             throw std::logic_error("invalid timer");
         auto& core=*life->core;
         auto id=++core.serial;
-        result=Disposer([weak=life_,id] {
+        auto start=Core::Impl::Clock::now();
+        if (delay>std::chrono::duration_cast<std::chrono::milliseconds>(Core::Impl::Clock::time_point::max()-start))
+            throw std::logic_error("timer out of range");
+        auto cancelled=std::make_shared<std::atomic_bool>(false);
+        result=Disposer([weak=life_,id,cancelled] {
+            // The job can already be in an instance's serial queue.
+            cancelled->store(true);
             if (auto owner=weak.lock()) {
                 auto erase=[owner,id] {
                     if (!owner->alive) return;
@@ -989,7 +1166,8 @@ Disposer Context::timer(std::chrono::milliseconds delay,Cleanup callback,bool re
             }
         });
         life->timers.emplace(id,result);
-        core.timers.emplace(id,Core::Impl::Timer{*this,Core::Impl::Clock::now()+delay,delay,std::move(callback),repeat});
+        core.timers.emplace(id,Core::Impl::Timer{*this,start+delay,delay,
+            std::make_shared<Cleanup>(std::move(callback)),cancelled,repeat});
     });
     return result;
 }
@@ -999,17 +1177,21 @@ Disposer Context::timeout(std::chrono::milliseconds delay,Cleanup callback) cons
 Disposer Context::interval(std::chrono::milliseconds period,Cleanup callback) const {
     return timer(period,std::move(callback),true);
 }
-Cancellation Context::cancellation() const { return Cancellation(lock()->cancelled); }
+Cancellation Context::cancellation() const {
+    return Cancellation(lock()->cancelled,running_call ? running_call->cancelled : nullptr);
+}
 bool Context::cancelled() const {
     auto life=life_.lock();
-    return !life || life->cancelled->load();
+    return !life || life->cancelled->load() || (running_call && running_call->cancelled->load());
 }
-Disposer Context::effect(Cleanup cleanup) const {
+Disposer Context::effect(Cleanup cleanup,SourceSite site) const {
     auto life=lock();
     Disposer result;
     life->mailbox->sync([&] {
         if (!active() || !cleanup) throw std::logic_error("cannot register cleanup");
         result=Disposer(std::move(cleanup));
+        if (site.file && *site.file && site.line)
+            result.record_->registered_at=std::string(site.file)+":"+std::to_string(site.line)+":"+std::to_string(site.column);
         life->effects.push_back(result);
     });
     return result;
@@ -1030,10 +1212,14 @@ void Context::save(Json state) const {
     });
 }
 uint64_t Context::previous_version() const { return lock()->previous; }
-void Context::on(const std::string& name,EventHandler fn) const {
-    on_route(name,[fn=std::move(fn)](const Json& args,const EventNext&){return fn(args);});
+void Context::on(const std::string& name,EventHandler fn,SourceSite site) const {
+    on_route(name,[fn=std::move(fn)](const Json& args,const EventNext&){return fn(args);},site);
 }
-void Context::on_route(const std::string& name,EventRoute fn) const {
+void Context::on_route(const std::string& name,EventRoute fn,SourceSite site) const {
+    listen(name,std::move(fn),{},site);
+}
+void Context::listen(const std::string& name,EventRoute fn,ListenerOptions options,SourceSite site) const {
+    if (!fn) throw std::invalid_argument("missing event listener");
     auto life=lock();
     life->mailbox->sync([&]{
         auto& core=*life->core;
@@ -1055,19 +1241,22 @@ void Context::on_route(const std::string& name,EventRoute fn) const {
             });
             return p->core->wait(result);
         };
-        life->unsubscribe.push_back(core.subscribe(*this,name,std::move(deliver)));
+        life->unsubscribe.push_back(core.subscribe(*this,name,std::move(deliver),options,site));
     });
 }
 Json Context::dispatch(const std::string& name,const std::string& mode,const Json& args) const {
     auto life=lock();
     Json result;
+    const bool cleanup=cleaning_owner==life.get();
     life->mailbox->sync([&]{
-        if (!active() || !life->core->events) throw std::runtime_error("event bus unavailable");
+        if ((!active() && !cleanup) || !life->core->events) throw std::runtime_error("event bus unavailable");
         result=life->core->events(name,mode,args);
     });
     return result;
 }
-void Core::set_events(Subscribe on,Dispatch dispatch) {
+void Core::instrument(std::shared_ptr<detail::Recorder> metrics) { impl_->recorder=std::move(metrics); }
+void Core::set_events(Subscribe on,Dispatch dispatch,Observe observe) {
+    impl_->observe=std::move(observe);
     impl_->subscribe=std::move(on);
     impl_->events=std::move(dispatch);
 }
@@ -1079,18 +1268,32 @@ void Context::provide(std::string name,Service service) const {
     auto& declared=life->spec.provides;
     if (declared.contains(name) && declared.at(name)!=service.methods)
         throw std::invalid_argument("service declaration mismatch: "+name);
-    auto k=key(life->spec,name);
+    auto k=publication_key(life->spec,name);
     life->mailbox->sync([&] {
         if (!active() || cancelled()) throw std::logic_error("cannot provide "+name);
         auto& core=*life->core;
         auto item=std::make_shared<Service>(std::move(service));
+        // External admission ends at stop. The provider's own cleanup stack
+        // keeps this exact service only until its matching LIFO withdrawal.
+        auto remember=[&] {
+            if (life->spec.host_adapter) return;
+            life->owned[name]=item;
+            life->effects.push_back(Disposer([weak=life_,name,version=std::weak_ptr<Service>(item)] {
+                if (auto self=weak.lock()) {
+                    auto found=self->owned.find(name);
+                    if (found!=self->owned.end() && found->second==version.lock()) self->owned.erase(found);
+                }
+            }));
+        };
         if (life->starting && !life->spec.host_adapter) {
-            if (!life->staged.emplace(k,std::move(item)).second)
+            if (!life->staged.emplace(k,item).second)
                 throw std::runtime_error(name+" is already provided by "+id());
+            remember();
             return;
         }
         if (auto old=core.services.find(k);old!=core.services.end())
             throw std::runtime_error(name+" is already provided by "+old->second.owner);
+        remember();
         core.install(life,k,std::move(item));
     });
 }
@@ -1099,8 +1302,9 @@ void Context::withdraw(const std::string& name) const {
     auto life=lock();
     life->mailbox->sync([&] {
         if (!active()) return;
-        auto k=key(life->spec,name);
+        auto k=publication_key(life->spec,name);
         life->staged.erase(k);
+        life->owned.erase(name);
         life->core->remove(*life,k);
     });
 }
@@ -1110,12 +1314,23 @@ bool Context::active() const {
 }
 bool Context::has(const std::string& name) const {
     auto life=lock();
+    if (cleaning_owner==life.get() && life->owned.contains(name)) return true;
     bool result=false;
     life->mailbox->sync([&] { result=life->alive && life->core->binding(*life,name); });
     return result;
 }
+std::weak_ptr<Executor> detail::ServiceProbe::bound(const Context& ctx,const std::string& name) {
+    auto life=ctx.lock();
+    std::weak_ptr<Executor> executor;
+    life->mailbox->sync([&] {
+        if (life->alive) if (auto entry=life->core->binding(*life,name))
+            executor=entry->service->executor;
+    });
+    return executor;
+}
 Json Context::methods(const std::string& name) const {
     auto life=lock();
+    if (cleaning_owner==life.get() && life->owned.contains(name)) return life->owned.at(name)->methods;
     Json result;
     life->mailbox->sync([&] {
         auto entry=life->alive ? life->core->binding(*life,name) : nullptr;
@@ -1124,21 +1339,74 @@ Json Context::methods(const std::string& name) const {
     });
     return result;
 }
+Json Context::require(const std::string& name,const std::function<bool(const Json&)>& check) const {
+    auto life=lock();
+    if (!life->spec.inject.contains(name)) throw std::invalid_argument("not a required service: "+name);
+    Json declaration;
+    life->mailbox->sync([&] {
+        auto entry=life->core->binding(*life,name);
+        if (entry) declaration=entry->service->methods;
+    });
+    if (!declaration.is_null() && (!check || check(declaration))) return declaration;
+    life->mailbox->sync([&] {life->failed_reads.insert(name);});
+    throw RequiredUnavailable(name,"unavailable binding: "+name);
+}
 Json Context::call(const std::string& name,const std::string& method,const Json& args) const {
     auto life=lock();
+    if (cleaning_owner==life.get() && life->owned.contains(name)) {
+        auto service=life->owned.at(name);
+        if (service->executor || service->start) throw std::runtime_error("self cleanup requires a synchronous service");
+        if (!service->dynamic && !service->methods.contains(method)) throw std::runtime_error(name+" has no method "+method);
+        if (!args.is_array()) throw std::invalid_argument("arguments must be an array");
+        return service->invoke(method,args);
+    }
     std::shared_ptr<Core::Call> result;
     std::chrono::milliseconds timeout{};
-    life->mailbox->sync([&] {
+    auto admit=[&] {
         if (!life->alive) throw std::runtime_error("plugin context expired");
-        if (!life->bindings.contains(name)) throw std::runtime_error("unbound service: "+name);
         auto& core=*life->core;
+        detail::Measure measured(core.recorder,detail::Phase::lookup);
+        if (!life->bindings.contains(name)) throw std::runtime_error("unbound service: "+name);
         timeout=core.call_timeout;
-        result=core.dispatch(name,method,args,core.binding(*life,name),life);
-    });
-    if (life->mailbox->local()) return life->core->wait(result);
-    if (!life->mailbox->await(result->done,timeout)) {
+        auto binding=core.binding(*life,name);
+        measured.end(binding?detail::Outcome::ok:detail::Outcome::error);
+        if (!binding && life->spec.inject.contains(name)) {
+            life->failed_reads.insert(name);
+            throw RequiredUnavailable(name,"service "+name+" is not available");
+        }
+        result=core.dispatch(name,method,args,binding,life);
+    };
+    bool expired=false;
+    if (WaitPort::active && !life->mailbox->local()) {
+        // The owner still admits every call. A short synchronous call can
+        // wake the interpreter once on completion, instead of once more
+        // immediately after admission. View requests also wake this wait.
+        using namespace std::chrono;
+        constexpr milliseconds firstWait{0};
+        steady_clock::time_point started;
+        std::atomic_bool admitted=false;
+        std::exception_ptr error;
+        auto mailbox=life->mailbox;
+        if (!mailbox->post([&,mailbox] {
+            try { admit(); } catch (...) { error=std::current_exception(); }
+            started=steady_clock::now();
+            const bool wake=error || result->done.load() || timeout!=firstWait;
+            admitted=true;
+            if (wake) mailbox->notify();
+        },false)) throw std::runtime_error("plugin context expired");
+        while (!mailbox->await(admitted,firstWait)) {}
+        if (error) std::rethrow_exception(error);
+        if (timeout.count()) {
+            timeout-=duration_cast<milliseconds>(steady_clock::now()-started);
+            expired=timeout.count()<=0;
+        }
+    } else {
+        life->mailbox->sync(admit);
+        if (life->mailbox->local()) return life->core->wait(result);
+    }
+    if (!result->done.load() && (expired || !life->mailbox->await(result->done,timeout))) {
         life->mailbox->sync([&] {
-            Core::Impl::complete(result,std::make_exception_ptr(std::runtime_error("native call timed out")));
+            Core::Impl::timeout_call(result);
             if (life->outbound==result) {
                 life->outbound.reset();
                 life->waiting.reset();
@@ -1150,15 +1418,10 @@ Json Context::call(const std::string& name,const std::string& method,const Json&
 
 Core::Core(std::shared_ptr<Executor> executor) : impl_(std::make_unique<Impl>(std::move(executor))) { impl_->turn=[this]{poll();}; }
 Core::~Core() { shutdown(); }
-#ifdef RUTIS_RESIDENT
-void Core::set_unavailable_suffix(std::function<std::string(const char*)> format) {
-    impl_->unavailable = std::move(format);
-}
-#endif
 void Core::reconcile(std::vector<Plugin> desired) {
     reconcile_async(std::move(desired));
     Impl::Guard guard(*impl_,true);
-    impl_->drain(Impl::Millis(50));
+    impl_->drain(Impl::Millis(500));
 }
 void Core::reconcile_async(std::vector<Plugin> desired) {
     impl_->reconcile(desired,nullptr);
@@ -1183,9 +1446,6 @@ void Core::request_stop() {
     impl_->stopping=true;
     for (auto& [id,flags] : impl_->running)
         for (auto& flag : flags) if (auto live=flag.lock()) live->store(true);
-#ifdef RUTIS_FTLC_AUTO
-    detail::fiber_io_wake();
-#endif
 }
 std::shared_ptr<const Core::Completion> Core::update(std::string id, Json config) {
     return impl_->post(std::move(id),Impl::Operation::Update,std::move(config));
@@ -1279,7 +1539,7 @@ void Core::settle() {
     while (turns--) {
         poll();
         Impl::Guard guard(*impl_,true);
-        impl_->drain(Impl::Millis(40));
+        impl_->drain(Impl::Millis(500));
         if (impl_->active) break;
         std::lock_guard lock(impl_->requests);
         if (impl_->operations.empty()) break;
@@ -1298,20 +1558,23 @@ void Core::fail(const std::string& id, std::string message) {
     auto& row = impl_->rows.at(id);
     impl_->invalidate({id});
     row.diag.error = std::move(message);
+    row.failed_at=impl_->serial;
     impl_->publish(row,State::failed);
     impl_->settle();
 }
-void Core::shutdown() {
+void Core::shutdown(std::chrono::milliseconds budget) {
+    if (budget.count()<0) throw std::invalid_argument("negative shutdown budget");
     auto& core=*impl_;
     Impl::Guard guard(core);
+    core.stop_deadline=Impl::Clock::now()+budget;
     request_stop();
     while (!core.updating.empty()) core.discard(core.updating.begin()->second,"core shut down");
     while (!core.started.empty()) core.stop(core.rows.at(core.started.rbegin()->second));
     core.rows.clear();
-    core.edges={};
+    core.edges=Dependencies(true);
     core.queue.clear();
     core.queued.clear();
-    core.drain(Impl::Millis(100));
+    core.drain(std::max(Impl::Millis(0),std::chrono::duration_cast<Impl::Millis>(core.stop_deadline-Impl::Clock::now())));
     // Close the old mailbox before releasing graph storage. Workers that
     // ignore cancellation can only finish their own detached generation.
     for (;;) {
@@ -1324,8 +1587,11 @@ void Core::shutdown() {
         life->alive=false;
         life->jobs.clear();
         if (!life->busy) core.workers->submit([life]{life->abandon();});
-        core.errors.push_back(life->spec.id+": native shutdown timed out");
+        const char* step=life->cleaning ? "cleanup" : (life->children ? "dependents" : life->starting ? "apply" : "native work");
+        core.errors.push_back(life->spec.id+": native shutdown timed out during "+step+life->location());
     }
+    core.stop_deadline=Impl::Clock::time_point::max();
+    core.deadlines.clear();
     core.retiring_jobs.clear();
     core.stopping_rows.clear();
     core.active=0;
@@ -1354,6 +1620,8 @@ Json Core::Call::get() const {
 }
 void Core::wait_for_work(std::chrono::milliseconds timeout) {
     if (!impl_->queue.empty() || timeout.count()<=0) return;
+    for (auto& weak : impl_->deadlines) if (auto call=weak.lock();call && !call->done.load())
+        timeout=std::min(timeout,std::max(Impl::Millis(0),std::chrono::duration_cast<Impl::Millis>(call->deadline-Impl::Clock::now())));
     auto now=Impl::Clock::now();
     for (auto& [id,timer] : impl_->timers) {
         if (!timer.owner.active() || timer.owner.lock()->starting || timer.owner.cancelled()) continue;
@@ -1363,21 +1631,48 @@ void Core::wait_for_work(std::chrono::milliseconds timeout) {
     impl_->mailbox->wait_for_work(timeout);
 }
 void Core::set_native_pump(Cleanup fn) { impl_->pump=std::move(fn); }
-void Core::set_native_timeout(std::chrono::milliseconds timeout) { impl_->call_timeout=timeout; }
+void Core::set_call_timeout(std::chrono::milliseconds timeout) {
+    if (timeout.count()<0) throw std::invalid_argument("negative call timeout");
+    impl_->call_timeout=timeout;
+}
 std::shared_ptr<const Core::Call> Core::call_async(const std::string& name,const std::string& method,
                                                    const Json& args) const {
     valid(name);
-    return impl_->dispatch(name,method,args,impl_->lookup(name,0,false),{},true);
+    return impl_->dispatch(name,method,args,impl_->service_lookup(name,0),{},true);
 }
 Json Core::call(const std::string& name, const std::string& method, const Json& args) const {
     valid(name);
     return impl_->call_sync(name, method, args);
+}
+std::shared_ptr<const Core::Call> Core::start_bound(Context ctx,const std::string& owner,const std::string& name,
+                                                     const std::string& method,const Json& args) const {
+    auto caller=ctx.lock();
+    if (!caller->alive || caller->core!=impl_.get()) throw std::runtime_error("plugin context expired");
+    auto target=impl_->binding(*caller,name);
+    if (!target || target->owner!=owner || !target->service->start ||
+        !target->service->methods.contains(method) || target->service->methods.at(method)!="async") return {};
+    return impl_->dispatch(name,method,args,target,caller,true);
+}
+bool Core::has_scoped(const std::string& name,const std::string& label) const {
+    return impl_->services.contains(name+'\0'+label);
 }
 Json Core::call_scoped(const std::string& name, const std::string& label,
                        const std::string& method, const Json& args) const {
     valid(name);
     valid(label);
     return impl_->call_sync(name + '\0' + label, method, args);
+}
+Json Core::resources() const {
+    auto& c=*impl_;
+    size_t queued=0,calls=0;
+    for (auto& [id,row] : c.rows) if (row.life) {
+        queued+=row.life->jobs.size();
+        calls+=row.life->calls.size();
+    }
+    return {{"rows",c.rows.size()},{"active",c.active},{"queued",queued},{"calls",calls},
+            {"timers",c.timers.size()},{"retiring",c.retiring_jobs.size()},{"providers",c.services.size()},
+            {"candidates",c.candidates.size()},{"transitions",c.transitions.size()},
+            {"pending_disposals",c.pending_disposals.size()},{"deadline_capacity",c.deadlines.capacity()}};
 }
 Json Core::inspect() const {
     Json graph=Json::object();
@@ -1414,15 +1709,17 @@ std::map<std::string, Diagnostic> Core::diagnostics() const {
     for (auto& [id, row] : impl_->rows) result[id] = row.diag;
     return result;
 }
-std::map<std::string,Core::Publication> Core::publications() const {
+uint64_t Core::publication_epoch() const {return impl_->publication_epoch;}
+std::map<std::string,Core::Publication> Core::publications(bool scoped) const {
     std::map<std::string,Publication> result;
-    for (auto& [name,entry] : impl_->services) if (name.find('\0')==name.npos)
+    for (auto& [name,entry] : impl_->services) if (scoped || name.find('\0')==name.npos)
         result.emplace(name,Publication{entry.owner,entry.generation,entry.service->methods});
     return result;
 }
-Json Core::call_generation(const std::string& name,uint64_t generation,const std::string& method,const Json& args) const {
+Json Core::call_generation(const std::string& name,uint64_t generation,const std::string& method,const Json& args,
+                           std::shared_ptr<const Caller> peer) const {
     if (!generation) throw std::invalid_argument("missing provider generation");
-    return impl_->call_sync(name,method,args,generation);
+    return impl_->call_sync(name,method,args,generation,std::move(peer));
 }
 std::map<std::string, std::string> Core::providers() const {
     std::map<std::string, std::string> result;

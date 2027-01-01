@@ -5,13 +5,14 @@ import io
 import json
 from pathlib import Path
 import re
-from . import rust
+from . import rust, languages
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 API = 1
 MANIFEST = "rutis.package.json"
 VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-KINDS = ("cpp", "py", "headers", *rust.KINDS)
+KINDS = ("cpp", "py", "headers", *rust.KINDS, *languages.KINDS)
+NATIVE = (*languages.BINARY,*rust.KINDS)
 LIMIT = 32 * 1024 * 1024
 
 
@@ -76,13 +77,15 @@ def manifest(data):
         raise Error(f"invalid package metadata: {name}")
     for plugin, lang in plugins.items():
         valid_name(plugin)
-        if lang not in ("py", "cpp", *rust.KINDS):
+        if lang not in ("py", "cpp", *rust.KINDS, *languages.KINDS):
             raise Error(f"unsupported plugin language: {lang}")
     if m["kind"] != "app" and plugins != ({} if m["kind"] == "headers" else {name:m["kind"]}):
         raise Error(f"expected one exported module for {name}")
     for dep, spec in m["dependencies"].items():
         valid_name(dep)
         if isinstance(spec, dict):
+            if set(spec)=={"from"} and m["kind"]=="app" and isinstance(spec["from"],str) and spec["from"]:
+                continue
             if set(spec) != {"path"} or not isinstance(spec["path"],str) or not spec["path"]:
                 raise Error(f"invalid path dependency: {dep}")
         elif isinstance(spec, str):
@@ -122,6 +125,9 @@ def sources(root, m):
     """Allowlist source trees. Never recursively ship the application root."""
     files = {}
     for name, lang in m["plugins"].items():
+        if lang in languages.KINDS:
+            files.update(languages.artifacts(root,name,lang))
+            continue
         if lang in rust.KINDS:
             files.update(rust.artifacts(root,name,lang))
             continue
@@ -182,6 +188,11 @@ class Package:
             seen.add(key.lower())
             if key in (MANIFEST, "LICENSE", "LICENSE.md"):
                 continue
+            if kind in languages.BINARY and key in (languages.program(name),name+"/bin/manifest.json"):
+                continue
+            if kind in languages.SCRIPT and key in (name+"/plugin.mjs",name+"/sdk/index.mjs",
+                                                       name+"/sdk/advanced.mjs",name+"/sdk/values.mjs"):
+                continue
             if kind in rust.KINDS:
                 if rust.dynamic_std(kind) and key.startswith(name+"/bin/") and rust.std_name(key.removeprefix(name+"/bin/")):
                     continue
@@ -202,6 +213,13 @@ class Package:
                        if k.startswith(prefix) and rust.std_name(k[len(prefix):])}
             rust.validate(name, decode(self.files[prefix+"manifest.json"]),
                           self.files[prefix+rust.filename(kind)], kind, runtime)
+        elif kind in languages.BINARY:
+            if name+"/bin/manifest.json" not in self.files or languages.program(name) not in self.files:
+                raise Error(f"incomplete {kind} package: {name}")
+            languages.validate(name,kind,decode(self.files[name+"/bin/manifest.json"]),self.files[languages.program(name)])
+        elif kind in languages.SCRIPT:
+            for file in ("plugin.mjs","sdk/index.mjs","sdk/advanced.mjs","sdk/values.mjs"):
+                if name+"/"+file not in self.files: raise Error(f"incomplete {kind} package: {name}")
         elif kind=="headers":
             if not any(k.startswith("include/") for k in self.files):
                 raise Error(f"missing headers: {name}")
@@ -242,6 +260,10 @@ class Package:
             extra=("moduleApi","stateVersion") if self.meta["kind"]=="rust-native" else ("protocol",)
             for key in ("platform","binarySha256","cargoLockSha256","pluginApi",*extra):
                 record[key]=info[key]
+        if self.meta["kind"] in languages.BINARY:
+            info=decode(self.files[self.meta["name"]+"/bin/manifest.json"])
+            for key in ("platform","binarySha256","sourceSha256"):
+                record[key]=info[key]
         if self.origin:
             record["path"]=self.origin
         return record
@@ -261,7 +283,7 @@ def publish(root, registry):
     pkg = Package.local(root)
     m = pkg.meta
     registry.mkdir(parents=True, exist_ok=True)
-    tag = rust.suffix() if m["kind"] in rust.KINDS else ""
+    tag = rust.suffix() if m["kind"] in NATIVE else ""
     path = registry/f"{m['name']}-{m['version']}{tag}.rutispkg"
     payload = archive_bytes(pkg.files)
     try:
@@ -282,6 +304,7 @@ def resolve(root, registry, dependencies, pins, update=False):
 
     def candidates(name, specs):
         old = pins.get(name, {})
+        refresh=update is True or (bool(update) and name in update)
         source = dependencies.get(name)
         origin = source["path"] if isinstance(source,dict) else ""
         if origin:
@@ -296,7 +319,7 @@ def resolve(root, registry, dependencies, pins, update=False):
                     if v in options:
                         raise Error(f"ambiguous package: {name}@{number}")
                     options[v]=path
-        for v in sorted(options, key=lambda v: (not update and ".".join(map(str,v))==old.get("version"),v), reverse=True):
+        for v in sorted(options, key=lambda v: (not refresh and ".".join(map(str,v))==old.get("version"),v), reverse=True):
             if not all(matches(v,spec) for spec in specs):
                 continue
             pkg=options[v]
@@ -305,12 +328,12 @@ def resolve(root, registry, dependencies, pins, update=False):
                     cache[pkg] = Package.read(pkg)
                 tagged=pkg.stem.endswith(rust.suffix())
                 pkg=cache[pkg]
-                if tagged!=(pkg.meta["kind"] in rust.KINDS):
+                if tagged!=(pkg.meta["kind"] in NATIVE):
                     raise Error(f"wrong platform tag: {name}")
             if pkg.meta["name"]!=name or version(pkg.meta["version"])!=v:
                 raise Error(f"package identity mismatch: {name}")
             if old.get("version")==pkg.meta["version"] and old.get("path","")==origin and old!=pkg.record():
-                if not origin or not update:
+                if not origin or not refresh:
                     raise Error(f"package contents changed: {name}@{pkg.meta['version']}")
             yield pkg
 

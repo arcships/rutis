@@ -2,6 +2,8 @@ import CRutisFFI
 import Foundation
 #if canImport(Darwin)
 import Darwin
+#elseif os(Windows)
+import WinSDK
 #elseif canImport(Glibc)
 import Glibc
 #endif
@@ -72,6 +74,10 @@ public final class RutisFFILibrary: @unchecked Sendable {
     internal typealias FastServiceRegisterFn = @convention(c) (
         UInt64, UnsafePointer<CChar>?, RutisFastServiceCb?, UnsafeMutableRawPointer?, UnsafeMutablePointer<OpaquePointer?>?
     ) -> Int32
+    internal typealias FastServiceRegisterMethodsFn = @convention(c) (
+        UInt64, UnsafePointer<CChar>?, UnsafePointer<CChar>?, RutisFastServiceCb?, UnsafeMutableRawPointer?,
+        UnsafeMutablePointer<OpaquePointer?>?
+    ) -> Int32
     internal typealias FastServiceUnregisterFn = @convention(c) (
         UInt64, UnsafePointer<CChar>?, UnsafeMutablePointer<OpaquePointer?>?
     ) -> Int32
@@ -119,6 +125,7 @@ public final class RutisFFILibrary: @unchecked Sendable {
     internal let fnFastBailInto: FastBailIntoFn
     internal let fnFastEmit: FastEmitFn
     internal let fnFastServiceRegister: FastServiceRegisterFn
+    internal let fnFastServiceRegisterMethods: FastServiceRegisterMethodsFn
     internal let fnFastServiceUnregister: FastServiceUnregisterFn
     internal let fnFastServiceCallInto: FastServiceCallIntoFn
     internal let fnAbort: AbortFn
@@ -148,14 +155,27 @@ public final class RutisFFILibrary: @unchecked Sendable {
         let candidates = resolveCandidates(explicitPath: path)
         var lastReason = "no candidate library path found"
         for candidate in candidates {
+            #if os(Windows)
+            if let module = candidate.withCString(encodedAs: UTF16.self, { LoadLibraryW($0) }) {
+                do {
+                    return try RutisFFILibrary(path: candidate, handle: UnsafeMutableRawPointer(module))
+                } catch {
+                    FreeLibrary(module)
+                    throw error
+                }
+            }
+            lastReason = "\(candidate): LoadLibraryW error \(GetLastError())"
+            #else
             if let handle = dlopen(candidate, RTLD_NOW | RTLD_LOCAL) {
-                return try RutisFFILibrary(path: candidate, handle: handle)
+                do { return try RutisFFILibrary(path: candidate, handle: handle) }
+                catch { dlclose(handle); throw error }
             }
             if let errPtr = dlerror() {
                 lastReason = "\(candidate): \(String(cString: errPtr))"
             } else {
                 lastReason = "\(candidate): dlopen failed"
             }
+            #endif
         }
         throw FFIError.local(
             code: .internalError,
@@ -184,6 +204,7 @@ public final class RutisFFILibrary: @unchecked Sendable {
         self.fnFastOff = try Self.sym(handle, "rutis_fast_off", FastOffFn.self)
         self.fnFastBailInto = try Self.sym(handle, "rutis_fast_bail_into", FastBailIntoFn.self)
         self.fnFastEmit = try Self.sym(handle, "rutis_fast_emit", FastEmitFn.self)
+        self.fnFastServiceRegisterMethods = try Self.sym(handle, "rutis_fast_service_register_methods", FastServiceRegisterMethodsFn.self)
         self.fnFastServiceRegister = try Self.sym(handle, "rutis_fast_service_register", FastServiceRegisterFn.self)
         self.fnFastServiceUnregister = try Self.sym(handle, "rutis_fast_service_unregister", FastServiceUnregisterFn.self)
         self.fnFastServiceCallInto = try Self.sym(handle, "rutis_fast_service_call_into", FastServiceCallIntoFn.self)
@@ -209,7 +230,12 @@ public final class RutisFFILibrary: @unchecked Sendable {
     }
 
     private static func sym<T>(_ handle: UnsafeMutableRawPointer, _ name: String, _ type: T.Type) throws -> T {
-        guard let raw = dlsym(handle, name) else {
+        #if os(Windows)
+        let symbol = name.withCString { GetProcAddress(handle.assumingMemoryBound(to: HINSTANCE__.self), $0) }
+        #else
+        let symbol = dlsym(handle, name)
+        #endif
+        guard let raw = symbol else {
             throw FFIError.local(
                 code: .internalError,
                 kind: "missing_symbol",
@@ -234,9 +260,12 @@ public final class RutisFFILibrary: @unchecked Sendable {
         }
         if let envPath = ProcessInfo.processInfo.environment["RUTIS_FFI_LIB"], !envPath.isEmpty {
             add(envPath)
+            return out
         }
 
-        #if os(Linux)
+        #if os(Windows)
+        let libName = "rutis_ffi.dll"
+        #elseif os(Linux)
         let libName = "librutis_ffi.so"
         #else
         let libName = "librutis_ffi.dylib"

@@ -1,5 +1,7 @@
+#include "checked.hpp"
 #include <rutis/host.hpp>
 #include "../src/session.hpp"
+#include <atomic>
 #include <deque>
 #include <iostream>
 #include <optional>
@@ -100,6 +102,64 @@ void timers() {
     core.shutdown();
     core.settle();
     require(ticks==2 && core.take_errors().size()==1,"managed timer lifetime");
+}
+
+void managed_intervals() {
+    using Clock=std::chrono::steady_clock;
+    Disposer stop,queued;
+    std::atomic_int ticks=0,once=0,inside=0;
+    std::atomic_bool started=false,exited=false;
+    std::optional<Context> ctx;
+    Core core;
+    auto until=[&](auto ready) {
+        auto end=Clock::now()+10s;
+        do {
+            core.poll();
+            if (ready()) return;
+            std::this_thread::sleep_for(1ms);
+        } while (Clock::now()<end);
+        throw std::runtime_error("timer did not finish");
+    };
+    core.reconcile({{"timer","1",{},[&](Context owner,auto&){
+        ctx=owner;
+        rejects([&]{owner.interval(0ms,[]{});},"invalid timer");
+        rejects([&]{owner.timeout(std::chrono::milliseconds::max(),[]{});},"timer out of range");
+        owner.timeout(0ms,[&]{++once;queued.dispose();queued.dispose();});
+        queued=owner.timeout(0ms,[&]{once+=100;});
+        owner.timeout(0ms,[]{throw std::runtime_error("bad tick");});
+        // A stateful callback must not be copied anew on each tick.
+        stop=owner.interval(1ms,[&,n=0]() mutable {
+            require(++inside==1,"overlapping interval");
+            std::this_thread::sleep_for(15ms);
+            ++n;
+            if (n==3) { stop.dispose(); stop.dispose(); }
+            --inside;
+            ticks=n;
+        });
+    }},{"sibling","1",{},[](Context owner,auto&){
+        owner.provide("health",{{{"get","sync"}},[](auto&,auto&){return 42;}});
+    }}});
+    until([&]{return ticks==3 && core.resources().at("timers")==0;});
+    core.settle();
+    auto errors=core.take_errors();
+    require(once==1 && ticks==3 && errors.size()==1 &&
+            errors.at(0).find("timer: timer failed: bad tick")!=std::string::npos,"timer errors");
+    auto resources=core.inspect().at("timer").at("resources");
+    require(resources.at("timers")==0 && resources.at("cleanups")==0,"completed callbacks retained");
+    ctx->timeout(0ms,[&,token=ctx->cancellation()]{
+        started=true;
+        auto end=Clock::now()+10s;
+        while (!token.cancelled() && Clock::now()<end) std::this_thread::sleep_for(1ms);
+        exited=token.cancelled();
+    });
+    ctx->timeout(1h,[&]{once+=100;});
+    until([&]{return started.load();});
+    auto done=core.dispose("timer");
+    until([&]{return done->done.load();});
+    require(done->error.empty() && exited && once==1 && ticks==3 && core.resources().at("timers")==0,
+            "timer ran after disposal");
+    require(core.call("health","get")==42,"timer cancelled a sibling");
+    core.shutdown();
 }
 
 // guarantee: events/one-bus, events/hub-errors, events/hub-bail, core/D30
@@ -245,6 +305,14 @@ void protocol() {
 }
 }
 int main() {
-    try { lifecycle(); lost(); timers(); events(); protocol(); concurrent_unload(); cancel_forwarded(); }
-    catch (const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
+    try {
+        RUTIS_CHECKED(lifecycle);
+        RUTIS_CHECKED(lost);
+        RUTIS_CHECKED(timers);
+        RUTIS_CHECKED(managed_intervals);
+        RUTIS_CHECKED(events);
+        RUTIS_CHECKED(protocol);
+        RUTIS_CHECKED(concurrent_unload);
+        RUTIS_CHECKED(cancel_forwarded);
+    } catch (const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
 }

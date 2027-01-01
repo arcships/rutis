@@ -10,7 +10,7 @@ Agent 可以直接通过已有的本地控制通道[编辑常驻源码](buffers.
 
 ~~~powershell
 python -B cpp/project/build.py
-.\target\ftlc\project\rutis-project.exe dev cpp/resident/example --project
+.\target\ftlc\project\rutis-project.exe dev cpp/examples/development --project
 ~~~
 
 在 [loader.cpp](../src/loader.cpp) 的 `Host::status` 中把 `? "host" : id` 改为 `? "builtin" : id` 并保存。下一次查询 `status`，`services["rutis/loader"]` 会返回 `"builtin"`。无需登记函数或提交编辑指令。以下为实测日志，`us` 是编译线程的微秒数。

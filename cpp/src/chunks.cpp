@@ -4,7 +4,6 @@
 
 namespace rutis {
 namespace {
-constexpr size_t frame_limit=16*1024*1024, slice=frame_limit/2;
 constexpr std::string_view alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 std::string base64(std::string_view bytes) {
     std::string output;
@@ -42,24 +41,44 @@ void append(std::string& result,const std::string& text,uint64_t limit) {
     }
 }
 }
+std::string message_base64(std::string_view bytes) {return base64(bytes);}
+std::string message_bytes(const std::string& encoded,size_t limit) {
+    std::string bytes;
+    append(bytes,encoded,limit);
+    return bytes;
+}
+size_t message_slice(const std::string& id,size_t limit) {
+    // Budget escaped metadata, the longest decimal sequence and a complete
+    // base64 group. This bound also applies at sequence digit transitions.
+    auto overhead=Json{{"op","chunk"},{"transfer",id},{"seq",UINT64_MAX},{"last",false},{"data",""}}.dump().size();
+    if (limit<overhead+4) throw std::invalid_argument("bad-argument: maxMessage cannot fit chunk metadata");
+    return std::min<size_t>(8*1024*1024,((limit-overhead)/4)*3);
+}
+std::string Transfer::next() {
+    if (!slice) {
+        offset=bytes.size();
+        return std::move(bytes);
+    }
+    auto data=base64(std::string_view(bytes).substr(offset,slice));
+    Json part={{"op","chunk"},{"transfer",id},{"seq",offset/slice},{"last",offset+slice>=bytes.size()},{"data",data}};
+    offset+=slice;
+    return part.dump();
+}
 void Session::send(const Json& frame) {
     bool writing=false;
     try {
         auto line=frame.dump();
         if (line.size()>max_transfer_) throw std::runtime_error("transfer over the limit");
-        if (line.size()<=frame_limit) {
+        if (line.size()<=channel_.max_message()) {
             writing=true;
             channel_.send_line(line);
             return;
         }
-        if (!caps_.contains("chunked")) throw std::runtime_error("frame exceeds 16 MiB");
+        if (!caps_.contains("chunked")) throw std::runtime_error("bad-value: frame exceeds channel maxMessage without chunked support");
         auto id=local_+std::to_string(++transfers_);
-        for (size_t i=0;i<line.size();i+=slice) {
-            auto data=base64(std::string_view(line).substr(i,slice));
-            Json part={{"op","chunk"},{"transfer",id},{"seq",i/slice},{"last",i+slice>=line.size()},{"data",data}};
-            writing=true;
-            channel_.send_line(part.dump());
-        }
+        auto slice=message_slice(id,channel_.max_message());
+        writing=true;
+        channel_.send_chunks({std::move(line),std::move(id),slice});
     } catch (...) {
         if (writing) fault=endpoint+": send failed";
         for (auto key : {"args","value"}) if (frame.contains(key)) refs_.revoke(*this,frame.at(key));

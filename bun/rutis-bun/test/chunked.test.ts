@@ -3,6 +3,7 @@
 // reassembled by the far end (#1361, #1363). A chunk is not a call: the method
 // runs once, after the last chunk, and never for a transfer that does not
 // finish.
+import { fileURLToPath } from 'node:url'
 import { expect, test } from 'bun:test'
 import { createServer } from 'node:net'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -192,8 +193,8 @@ test('RUTIS_MAX_TRANSFER must be a positive number of bytes', () => {
 // call runs once (#1363).
 test('a real Node runtime carries values over 16 MiB whole', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rutis-bun-chunked-'))
-  const socket = join(dir, 'session.sock')
-  const fixture = new URL('./fixtures/node-chunked-session.mjs', import.meta.url).pathname
+  const socket = process.platform === 'win32' ? '\\\\.\\pipe\\rutis-' + crypto.randomUUID() : join(dir, 'session.sock')
+  const fixture = fileURLToPath(new URL('./fixtures/node-chunked-session.mjs', import.meta.url))
   let session: Session | undefined
   let channel: ReturnType<typeof frame> | undefined
   let failed: Error | undefined

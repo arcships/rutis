@@ -66,6 +66,9 @@ def prepare(work, author, user):
                 Err("test deadline".into())
             }
             "pid" =>''')
+    change(main,'.require("counter")','.require("counter").needs("async")')
+    author(root,"build",fail="async: unsupported by native Rust ABI 1, publish as a Rust process plugin")
+    change(main,'.require("counter").needs("async")','.require("counter")')
     author(root,"build")
     assert author(root,"invoke","textkit.read")=="1"
     author(root,"publish")

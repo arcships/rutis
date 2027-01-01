@@ -37,7 +37,7 @@ describe('rutis-ffi metadata and error handling', () => {
     expect(pong.abiVersion).toBe(1)
     expect(pong.opsVersion).toBe(m.ops_version)
     expect(pong.manifestDigest).toBe(m.digest)
-    expect(resolveLibraryPath()).toContain('librutis_ffi')
+    expect(resolveLibraryPath()).toContain(process.platform === 'win32' ? 'rutis_ffi.dll' : 'librutis_ffi')
 
     // Structured per-call error envelopes: INVALID_OP, INVALID_PARAMS, INVALID_HANDLE.
     const ffi = getFFI()

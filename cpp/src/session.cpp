@@ -15,6 +15,8 @@ struct Incoming {
     Session& session;
     std::string id;
     Incoming* parent;
+    std::string label;
+    const Json* frame;
 };
 thread_local Incoming* inbound=nullptr;
 thread_local auto budget=Clock::time_point::max();
@@ -39,7 +41,7 @@ std::string text(const Json& frame, const char* field) {
 }
 } // namespace
 
-Session::Session(Transport& channel, std::string far_id, std::string local, unsigned index, References& refs, Dispatch dispatch, std::function<void(Millis)> pump,const Json& greeting)
+Session::Session(Transport& channel, std::string far_id, std::string local, unsigned index, References& refs, Dispatch dispatch, std::function<void(Millis)> pump,const Json& greeting,Clock::time_point deadline)
     : endpoint(std::move(far_id)), refs_(refs), channel_(channel), dispatch_(std::move(dispatch)),
       pump_(std::move(pump)), tag_("s" + std::to_string(index) + "/"), local_(std::move(local)) {
     if (auto text=std::getenv("RUTIS_MAX_TRANSFER")) {
@@ -53,22 +55,37 @@ Session::Session(Transport& channel, std::string far_id, std::string local, unsi
     if (!remote) {
         channel_.send_line(hello(local_));
         std::string line;
-        if (!channel_.read_line(line, 5s)) throw std::runtime_error(endpoint + " handshake timed out");
+        for (;;) {
+            if (refs_.stopping.load()) throw std::runtime_error(endpoint+" startup cancelled");
+            if (Clock::now()>=deadline) throw std::runtime_error(endpoint + " greeting timed out");
+            auto remaining=std::chrono::duration_cast<Millis>(deadline-Clock::now());
+            if (channel_.read_line(line,std::min(50ms,remaining))) break;
+        }
         far=Json::parse(line);
     }
-    if (far.at("op")!="hello" || far.at("version")!=5)
-        throw std::runtime_error((remote ? std::string("incompatible") : endpoint)+": incompatible session, expected protocol 5");
+    if (!far.is_object() || !far.contains("op") || far.at("op")!="hello" || !far.contains("version") || far.at("version")!=5) {
+        auto version=far.is_object() && far.contains("version") && far.at("version").is_number_integer()
+            ? far.at("version").dump() : "unknown";
+        throw std::runtime_error((remote ? std::string("incompatible") : endpoint)+
+            ": incompatible session, expected protocol 5, peer protocol "+version+
+            (version=="unknown" || far.at("version").get<double>()<5 ? ", upgrade the peer SDK and rebuild the plugin" :
+                                                                    ", upgrade rutis-host"));
+    }
     if (far.at("endpoint")!=endpoint || endpoint.empty() || endpoint==local_ ||
         endpoint.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-")!=endpoint.npos)
         throw std::runtime_error("auth-rejected: endpoint mismatch");
     caps_=far.at("capabilities").get<Names>();
     if (!remote && !supports("runtime")) throw std::runtime_error(endpoint + " did not declare runtime");
 }
+Session::~Session() {
+    for (auto& [id,event] : emissions_) if (event.reading)
+        event.reading->end(fault.empty()?detail::Outcome::cancelled:detail::Outcome::error);
+}
 std::string Session::hello(const std::string& local) {
     Json hello = {{"op","hello"}, {"endpoint",local}, {"version",5},
                   {"implementation", {{"name","rutis-cpp"}, {"version","0.26.0-experimental"}}},
-                  {"capabilities", {"node","reentrant-sync","sync-stack","chunked","value-instant","value-date",
-                   "value-time","value-datetime","value-uuid","value-decimal","value-bigint","value-bytes"}}};
+                  {"capabilities", {"node","plugins","reentrant-sync","sync-stack","chunked","value-instant","value-date",
+                   "value-time","value-datetime","value-uuid","value-decimal","value-bigint","value-bytes","value-map","value-set"}}};
     return hello.dump();
 }
 void Session::notify(const std::string& method,const Json& args) {
@@ -84,6 +101,7 @@ void Session::mount() {
     auto features = reply.at("features").get<Names>();
     for (auto required : {"rows.v2","hosts","scopes"})
         if (!features.contains(required)) throw std::runtime_error(endpoint + " lacks " + required);
+    default_scope_=features.contains("rows.default-scope");
     mounted_ = true;
 }
 void Session::dispose() {
@@ -94,6 +112,10 @@ void Session::dispose() {
         control("dispose");
     }
 }
+void Session::describe_call(const std::string& service,const std::string& method) {
+    if (inbound && &inbound->session==this)
+        inbound->label=endpoint+" -> "+service+"."+method;
+}
 void Session::check_wait(bool awaiting) const {
     if (!fault.empty()) throw std::runtime_error(fault);
     // Only calls on the blocked chain depend on this wait. A reentrant
@@ -101,17 +123,26 @@ void Session::check_wait(bool awaiting) const {
     // drive an awaited future while blocked on that same synchronous stack.
     if (sync_waits_.empty() || detached) return;
     if (!awaiting && (caps_.contains("reentrant-sync") || caps_.contains("sync-stack"))) return;
-    for (auto& id : chain) if (sync_waits_.contains(id))
-        throw RemoteError({{"name","SyncWaitCycle"},{"message","sync wait cycle through " + endpoint}});
+    for (auto& id : chain) if (sync_waits_.contains(id)) {
+        // Describe the failure where it originates. SDKs may transport an
+        // exception graph whose root takes precedence over a relay's text.
+        std::string path="sync wait cycle through "+endpoint;
+        for (auto* frame=inbound;frame;frame=frame->parent) {
+            if (!frame->label.empty() && path.size()<4096) path=frame->label+" -> "+path;
+            if (frame->session.tag_+frame->id==id) break;
+        }
+        throw RemoteError({{"name","SyncWaitCycle"},{"message",path}});
+    }
 }
 Json Session::request(Json frame, Millis timeout) {
-    check_wait(frame.at("op")=="await");
     if (timeout_.count()>0) timeout=timeout_;
     auto id = local_ + ":" + std::to_string(++sequence_);
     bool entry=chain.empty() || detached || frame.value("awaited",true)==false;
     bool tracked=entry || synchronous || frame.value("sync",false);
     auto identity=tag_+id;
     try {
+        if (Clock::now()>=shutdown_) throw std::runtime_error(endpoint+": shutdown deadline reached");
+        check_wait(frame.at("op")=="await");
         if (pending_.size()>=64) throw std::runtime_error("too many nested requests");
         if (tracked) refs_.waits.add(tag_,identity,chain,caps_.contains("sync-stack"),
                                     caps_.contains("reentrant-sync"),entry);
@@ -138,7 +169,7 @@ Json Session::request(Json frame, Millis timeout) {
 Json Session::wait_for(const std::string& id,Clock::time_point deadline) {
     // A nested callback cannot extend its caller's deadline. A cancellation
     // received while pumping must unwind any outstanding downstream wait too.
-    deadline=std::min(deadline,budget);
+    deadline=std::min({deadline,budget,shutdown_});
     struct Restore { Clock::time_point previous; ~Restore(){budget=previous;} } restore{budget};
     budget=deadline;
     auto it=pending_.find(id);
@@ -188,16 +219,26 @@ Json Session::invoke(const std::string& target, const std::string& method, const
     if (sync) frame["sync"] = true;
     struct Restore { Clock::time_point previous; ~Restore(){budget=previous;} } restore{budget};
     auto limit=timeout_;
-    if (limit==0ms && (method=="dispose" || method=="rows.unload" || (remote && target.empty()))) limit=5s;
+    if (shutdown_!=Clock::time_point::max()) budget=std::min(budget,shutdown_);
+    else if (limit==0ms && (method=="dispose" || method=="rows.unload")) limit=5s;
     if (limit.count()>0) budget=std::min(budget,Clock::now()+limit);
     return resolve(request(std::move(frame),limit));
 }
 Json Session::control(const std::string& method, const Json& args) { return invoke("", method, args); }
+bool Session::synchronous_caller() const {
+    return inbound && &inbound->session==this && synchronous;
+}
+// Cordis waits synchronously for its own waterfall. A future returned to
+// that very caller is a value: it can start only once the caller resumes.
+Json Session::own_waterfall(Json call) {
+    check_wait();
+    call["sync"]=true;
+    Json frame={{"op","invoke"},{"target",""},{"method","events.call"},{"sync",true},
+                {"args",refs_.encode(*this,Json::array({call}))}};
+    return refs_.decode(*this,request(std::move(frame),timeout_));
+}
 Json Session::begin_event(const Json& call) {
     check_wait();
-    if (call.at("mode")!="parallel")
-        return request({{"op","invoke"},{"target",""},{"method","events.call"},
-            {"awaited",false},{"args",refs_.encode(*this,Json::array({call}))}},0ms);
     if (pending_.size()>=4096) throw std::runtime_error("too many event listeners");
     auto id=local_+":"+std::to_string(++sequence_);
     auto path=chain;
@@ -216,16 +257,26 @@ void Session::finish_parallel(const Json& ticket) {
     budget=std::min(budget,until);
     resolve(wait_for(id,until));
 }
-void Session::emit_remote(const Json& call,const std::string& row) {
-    notify("events.call",Json::array({call}));
-    auto& pending=emissions_.at(local_+":"+std::to_string(sequence_));
-    pending.row=row;
-    pending.name=call.at("name").text();
+void Session::emit_event(const Json& call,const std::string& row,const std::string& display,Clock::time_point start_by,detail::Reading reading) {
+    if (!fault.empty()) throw std::runtime_error(fault);
+    if (emissions_.size()>=4096) throw std::runtime_error("too many pending event listeners");
+    auto id=local_+":"+std::to_string(++sequence_);
+    auto path=chain;
+    for (auto& origin : path) if (origin.starts_with(tag_)) origin.erase(0,tag_.size());
+    send({{"op","invoke"},{"id",id},{"path",path},{"target",""},{"method","events.call"},
+          {"awaited",false},{"args",refs_.encode(*this,Json::array({call}))}});
+    emissions_.emplace(id,Emission{row,call.at("name").text(),0,std::move(reading),display});
+    // A local peer acknowledges entry before returning a future. Preserve
+    // that start order without waiting for the future or an unresponsive peer.
+    start_by=std::min({start_by,budget,shutdown_});
+    if (timeout_.count()) start_by=std::min(start_by,Clock::now()+timeout_);
+    while (!remote && emissions_.contains(id) && fault.empty() && !refs_.stopping.load() && Clock::now()<start_by)
+        pump_(std::min(10ms,std::chrono::ceil<Millis>(start_by-Clock::now())));
 }
 
 // Emit starts each listener now, but awaiting its result must never block
 // the emitter. The pump reports late failures and releases the future.
-void Session::observe_event(const std::string& row,const std::string& name,const Json& value) {
+void Session::observe_event(const std::string& row,const std::string& display,const std::string& name,const Json& value,detail::Reading reading) {
     if (value.at("type")!="reference" || value.at("value").at("kind")!="future") {
         refs_.decode(*this,value);
         return;
@@ -239,17 +290,40 @@ void Session::observe_event(const std::string& row,const std::string& name,const
         throw std::runtime_error("too many pending event listeners");
     }
     send({{"op","await"},{"reference",number},{"id",id},{"path",Json::array()}});
-    emissions_.emplace(id,Emission{row,name,number});
+    emissions_.emplace(id,Emission{row,name,number,std::move(reading),display});
 }
 void Session::finish_events(const std::string& row) {
     for (auto it=emissions_.begin();it!=emissions_.end();) {
         if (it->second.row!=row) { ++it; continue; }
         if (fault.empty()) {
+            if (cancelled_.size()>=4096) throw std::runtime_error(fault="too many unacknowledged cancellations");
             cancelled_.insert(it->first);
+            cancelling_events_.emplace(it->first,row);
             send({{"op","cancel"},{"id",it->first}});
             if (it->second.reference) send({{"op","release"},{"reference",it->second.reference},{"count",1}});
         }
+        if (!fault.empty() && !refs_.stopping.load()) {
+            auto& event=it->second;
+            auto line="listener of "+event.name+" failed: BindingError: "+fault;
+            if (refs_.report) refs_.report(this,event.row,line);
+            std::cerr<<event.display<<": "<<line<<'\n';
+        }
+        if (it->second.reading) it->second.reading->end(fault.empty()?detail::Outcome::cancelled:detail::Outcome::error);
         it=emissions_.erase(it);
+    }
+}
+// On receipt of rows.ended only revoke and send cancellations. Waiting from
+// inside the receive frame can deadlock the same peer. The owner joins at
+// unload, using one deadline for all listeners of the retiring generation.
+void Session::join_events(const std::string& row) {
+    auto until=std::min({shutdown_,budget,Clock::now()+(timeout_.count()?timeout_:Millis(5000))});
+    auto pending=[&](auto& entry){return entry.second==row;};
+    while (fault.empty() && std::any_of(cancelling_events_.begin(),cancelling_events_.end(),pending)) {
+        if (Clock::now()>=until || refs_.stopping.load()) {
+            std::erase_if(cancelling_events_,pending);
+            throw std::runtime_error(endpoint+": event cancellation timed out for "+row);
+        }
+        pump_(std::min(10ms,std::chrono::duration_cast<Millis>(until-Clock::now())));
     }
 }
 // Root application calls publish a ticket and return to the event loop.
@@ -269,12 +343,13 @@ void Session::begin(Json frame,Outgoing state) {
         frame["id"]=id;
         frame["path"]=Json::array();
         outgoing_.emplace(id,std::move(state));
-        send(frame);
     } catch (...) {
-        outgoing_.erase(id);
         if (frame.contains("args")) refs_.revoke(*this,frame.at("args"));
         throw;
     }
+    // send owns rollback once it sees the frame, including a preflight
+    // size rejection. A second revoke can take an older grant with it.
+    try {send(frame);} catch (...) {outgoing_.erase(id); throw;}
 }
 void Session::advance(const std::string& id,const Json& frame) {
     auto state=std::move(outgoing_.at(id));
@@ -298,6 +373,7 @@ void Session::advance(const std::string& id,const Json& frame) {
                 throw;
             }
             send({{"op","release"},{"reference",state.release},{"count",1}});
+            state.sink.finish(nullptr,std::make_exception_ptr(std::runtime_error(endpoint+": request cancelled")));
             return;
         }
         state.sink.finish(refs_.decode(*this,value),{});
@@ -330,12 +406,83 @@ void Session::expire_calls() {
         it=outgoing_.erase(it);
     }
 }
+void Session::defer_call(std::shared_ptr<const Core::Call> ticket,Context caller,const Json& args) {
+    struct Pending {
+        std::shared_ptr<const Core::Call> ticket;
+        std::shared_ptr<Json> arguments;
+        ~Pending(){if (!ticket->done.load()) ticket->cancelled->store(true);}
+    };
+    auto pending=std::make_shared<Pending>();
+    pending->ticket=std::move(ticket);
+    pending->arguments=refs_.hold_arguments(args);
+    if (!inbound || &inbound->session!=this) throw std::runtime_error("no active caller");
+    defer_reply(inbound->frame->at("args").dump().size(),[pending,caller] {
+        if (!caller.active()) throw std::runtime_error("calling instance has ended");
+        return pending->ticket->done.load();
+    },[pending]{return pending->ticket->get();});
+}
+// Asynchronous configuration requests can arrive while the owner is
+// pumping a previous transaction. Cancellation removes the only strong
+// reference before execution. Don't run a transaction from resume_replies,
+// since it can recursively pump the same session.
+Cleanup Session::deferred_work(size_t bytes,std::function<Json()> action) {
+    struct Work {
+        std::function<Json()> action;
+        Json result;
+        std::exception_ptr failure;
+        bool done=false;
+    };
+    auto work=std::make_shared<Work>();
+    work->action=std::move(action);
+    defer_reply(bytes,[work]{return work->done;},[work] {
+        if (work->failure) std::rethrow_exception(work->failure);
+        return std::move(work->result);
+    });
+    return [weak=std::weak_ptr<Work>(work)] {
+        auto job=weak.lock();
+        if (!job || job->done) return;
+        try {job->result=job->action();}
+        catch (...) {job->failure=std::current_exception();}
+        job->action={};
+        job->done=true;
+    };
+}
+void Session::defer_reply(size_t bytes,std::function<bool()> ready,std::function<Json()> result) {
+    if (!inbound || &inbound->session!=this || interrupted(inbound->id) || synchronous)
+        throw std::runtime_error("channel receive would block");
+    constexpr size_t cap=32*1024*1024;
+    if (bytes>cap || deferred_.size()>=64) throw std::runtime_error("channel receive backlog");
+    size_t total=bytes;
+    for (auto& [id,item] : deferred_) total+=item.bytes;
+    if (total>cap) throw std::runtime_error("channel receive backlog");
+    deferred_.emplace(inbound->id,Deferred{bytes,std::move(ready),std::move(result)});
+}
+void Session::resume_replies() {
+    for (auto it=deferred_.begin();it!=deferred_.end();) {
+        Json reply;
+        auto& id=it->first;
+        try {
+            if (refs_.stopping.load() || Clock::now()>=shutdown_) throw std::runtime_error("channel ended");
+            if (!it->second.ready()) {++it;continue;}
+            auto value=it->second.result ? it->second.result() : Json(nullptr);
+            reply={{"op","return"},{"id",id},{"value",refs_.encode(*this,value)}};
+        } catch (const RemoteError& e) {
+            reply={{"op","throw"},{"id",id},{"error",e.error}};
+        } catch (const std::exception& e) {
+            reply={{"op","throw"},{"id",id},{"error",{{"name","BindingError"},{"message",e.what()}}}};
+        }
+        active_.erase(id);
+        it=deferred_.erase(it);
+        send(reply);
+    }
+}
 void Session::receive() {
     expire_calls();
     if (!fault.empty()) return;
     try {
         std::string line;
         if (channel_.read_line(line, 0ms)) accept(std::move(line));
+        resume_replies();
     } catch (const std::exception& e) {
         fault = endpoint + ": " + e.what();
         expire_calls();
@@ -355,17 +502,31 @@ void Session::consume(const Json& frame) {
             return;
         }
         if (cancelled_.erase(id)) {
-            if (op=="return") refs_.decode(*this,frame.at("value"));
+            cancelling_events_.erase(id);
+            if (op=="return") {
+                const auto& value=frame.at("value");
+                if (value.at("type")=="reference" && value.at("value").at("kind")=="future" &&
+                    value.at("value").at("home")==false)
+                    send({{"op","release"},{"reference",value.at("value").at("id")},{"count",1}});
+                else refs_.decode(*this,value);
+            }
             return;
         }
         if (auto it=emissions_.find(id); it!=emissions_.end()) {
             auto event=it->second;
             emissions_.erase(it);
             if (event.reference) send({{"op","release"},{"reference",event.reference},{"count",1}});
-            if (op=="throw")
-                std::cerr << "rutis: listener of " << event.name << " in row " << event.row
-                          << " failed: " << frame.at("error").at("message").text() << '\n';
-            else if (op=="return") observe_event(event.row,event.name,frame.at("value"));
+            if (op=="throw" && event.reading) event.reading->end(detail::Outcome::error);
+            if (op=="throw") {
+                auto error=RemoteError(frame.at("error"));
+                if (event.row.empty()) std::cerr<<"rutis: "<<endpoint<<" refused "<<event.name<<": "<<error.what()<<'\n';
+                else {
+                    auto message="listener of "+event.name+" failed: "+error.what();
+                    if (refs_.report) refs_.report(this,event.row,message);
+                    std::cerr<<event.display<<": "<<message<<'\n';
+                }
+            }
+            else if (op=="return") observe_event(event.row,event.display,event.name,frame.at("value"),std::move(event.reading));
             else throw std::runtime_error("unexpected event acknowledgement");
             return;
         }
@@ -377,6 +538,7 @@ void Session::consume(const Json& frame) {
         return;
     }
     if (op == "cancel") {
+        deferred_.erase(id);
         if (active_.erase(id)) channel_.send_line(Json{{"op","ack"},{"id",id}}.dump());
         return;
     }
@@ -397,20 +559,27 @@ void Session::consume(const Json& frame) {
         // An unrelated incoming root is not a child of a request merely
         // because it was received by that request's pump.
         if (detached || chain.size()==1) parent=nullptr;
-        Incoming call{*this,id,parent};
+        Incoming call{*this,id,parent,{},&frame};
         struct Restore { Incoming* old; ~Restore(){inbound=old;} } restore{inbound};
         inbound=&call;
         auto result = op=="invoke"
             ? dispatch_(text(frame,"target"), text(frame,"method"), refs_.decode(*this,frame.at("args")))
             : refs_.forward(*this,frame);
-        reply = {{"op","return"}, {"id",id}, {"value",refs_.encode(*this,result)}};
+        if (deferred_.contains(id)) return;
+        bool none=result.is_null() && op=="invoke" && frame.at("target")=="" && frame.at("method")=="events.dispatch";
+        reply = {{"op","return"}, {"id",id}, {"value",none ? Json{{"type","undefined"}} : refs_.encode(*this,result)}};
     } catch (const RemoteError& e) {
         reply = {{"op","throw"}, {"id",id}, {"error",e.error}};
     } catch (const std::exception& e) {
         reply = {{"op","throw"}, {"id",id}, {"error",{{"name","BindingError"},{"message",e.what()}}}};
     }
     sync_waits_.erase(tag_+id);
-    if (active_.erase(id)) send(reply);
-    else if (reply.contains("value")) refs_.revoke(*this,reply.at("value"));
+    deferred_.erase(id);
+    if (active_.erase(id)) {
+        try {send(reply);} catch (const std::exception& e) {
+            if (!fault.empty() || !reply.contains("value")) throw;
+            send({{"op","throw"},{"id",id},{"error",{{"name","BindingError"},{"message",e.what()}}}});
+        }
+    } else if (reply.contains("value")) refs_.revoke(*this,reply.at("value"));
 }
 } // namespace rutis

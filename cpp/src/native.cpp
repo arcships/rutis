@@ -1,11 +1,12 @@
 #include "native.hpp"
 
 namespace rutis::detail {
-bool Mailbox::post(Cleanup message) {
+thread_local WaitPort* WaitPort::active=nullptr;
+bool Mailbox::post(Cleanup message,bool signal) {
     std::lock_guard lock(mutex);
     if (closed) return false;
-    messages.push_back(std::move(message));
-    wake.notify_all();
+    messages.push_back({std::move(message),signal});
+    posted.notify_one();
     return true;
 }
 
@@ -22,9 +23,25 @@ void Mailbox::sync(Cleanup message) {
 }
 
 bool Mailbox::await(const std::atomic_bool& done,std::chrono::milliseconds timeout) {
-#ifdef RUTIS_FTLC_FIBERS
-    if (on_fiber()) return fiber_await(done,closed,timeout);
-#endif
+    if (auto* port=WaitPort::active) {
+        auto until=std::chrono::steady_clock::now()+timeout;
+        port->listening(this);
+        struct Exit { WaitPort* p; ~Exit(){p->listening(nullptr);} } exit{port};
+        std::unique_lock lock(mutex);
+        auto ready=[&]{return done.load() || closed || port->pending.load();};
+        while (!done.load() && !closed) {
+            if (!timeout.count()) wake.wait(lock,ready);
+            else if (!wake.wait_until(lock,until,ready) ||
+                     (!done.load() && std::chrono::steady_clock::now()>=until)) return false;
+            if (!done.load() && !closed && port->pending) {
+                lock.unlock();
+                port->service_one();
+                lock.lock();
+            }
+        }
+        if (!done.load()) throw std::runtime_error("plugin context expired");
+        return true;
+    }
     std::unique_lock lock(mutex);
     auto ready=[&] { return done.load() || closed; };
     if (!timeout.count()) wake.wait(lock,ready);
@@ -34,27 +51,24 @@ bool Mailbox::await(const std::atomic_bool& done,std::chrono::milliseconds timeo
 }
 
 bool Mailbox::pump(std::chrono::milliseconds wait) {
-    Cleanup message;
+    Message message;
     {
         std::unique_lock lock(mutex);
         if (messages.empty() && wait.count()>0)
-            wake.wait_for(lock,wait,[&]{ return closed || !messages.empty(); });
+            posted.wait_for(lock,wait,[&]{ return closed || !messages.empty(); });
         if (messages.empty()) return false;
         message=std::move(messages.front());
         messages.pop_front();
     }
-    message();
-    notify();
+    message.work();
+    if (message.signal) notify();
     return true;
 }
 void Mailbox::wait_for_work(std::chrono::milliseconds wait) {
     std::unique_lock lock(mutex);
-    wake.wait_for(lock,wait,[&]{return closed || !messages.empty();});
+    posted.wait_for(lock,wait,[&]{return closed || !messages.empty();});
 }
 void Mailbox::notify() {
-#ifdef RUTIS_FTLC_FIBERS
-    fiber_wake();
-#endif
     std::lock_guard lock(mutex);
     wake.notify_all();
 }
@@ -63,14 +77,11 @@ bool Mailbox::close() {
     std::lock_guard lock(mutex);
     if (!messages.empty()) return false;
     closed=true;
-#ifdef RUTIS_FTLC_FIBERS
-    fiber_wake();
-#endif
+    posted.notify_all();
     wake.notify_all();
     return true;
 }
 
-#ifndef RUTIS_FTLC_FIBERS
 struct Workers::State {
     std::mutex mutex;
     std::condition_variable ready;
@@ -129,6 +140,7 @@ void Workers::submit(Cleanup job) {
 #ifndef RUTIS_THREAD_LIMIT
 #define RUTIS_THREAD_LIMIT 64
 #endif
+    if (state->jobs.size()>=4096) throw std::runtime_error("native worker queue full");
     if (state->jobs.size()>=state->idle && state->count<RUTIS_THREAD_LIMIT) {
         std::erase_if(state->lanes,[](auto& lane) {
             if (!lane->finished) return false;
@@ -145,7 +157,6 @@ void Workers::submit(Cleanup job) {
     state->ready.notify_one();
 }
 
-#endif
 
 // A check-only Host has no live graph and never enters apply. Validate
 // independent native configurations concurrently with a finite probe limit.
@@ -164,7 +175,7 @@ void check_native(const std::vector<Plugin>& plugins) {
             box->post([]{});
         });
     }
-    auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(1);
+    auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
     for (auto& result : results) {
         while (!result->done.load()) {
             if (std::chrono::steady_clock::now()>=deadline)

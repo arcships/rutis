@@ -9,9 +9,10 @@
 #include <vector>
 
 namespace rutis {
+namespace detail { struct BufferAccess; struct LiveAccess; }
 using Names = std::set<std::string>;
 
-// Concrete value with deep copies. Protocol handles cannot be constructed
+// Data values copy deeply except shared byte views and live in-process handles. Protocol handles cannot be constructed
 // by parsing JSON, even when an object resembles a wire reference.
 class Value {
 public:
@@ -29,6 +30,9 @@ public:
     Value(double);
     Value(const char*);
     Value(std::string);
+    // Rvalues donate the allocation. An lvalue makes an independent snapshot.
+    Value(std::vector<uint8_t> bytes);
+    Value(std::vector<std::byte> bytes);
     Value(std::initializer_list<Value>);
     Value(const Names&);
     Value(const std::vector<std::string>&);
@@ -40,6 +44,18 @@ public:
 
     static Value array(std::initializer_list<Value> values = {});
     static Value object();
+    // Fixed-size, mutable storage for trusted in-process calls. Copies and
+    // slices retain the allocation. Callers must synchronize concurrent writes.
+    static Value buffer(size_t bytes);
+    // Protocol 5 text scalars, ordered map pairs, or set elements. Neither a
+    // parsed object nor a tag can manufacture a live reference.
+    static Value typed(std::string tag,Value payload);
+    std::string type_tag() const;
+    const Value& payload() const;
+    bool is_live() const { return kind_==Live; }
+    bool is_buffer() const { return kind_==Buffer; }
+    uint8_t* buffer_data() const;
+    Value slice(size_t offset,size_t length) const;
     static Value parse(const std::string&);
     static Value parse(std::istream&);
     static Value parse(std::istream&&);
@@ -47,6 +63,8 @@ public:
     const Value& pointer(const std::string& path) const;
     const char* type_name() const;
     bool is_null() const { return kind_==Null; }
+    bool is_bool() const { return kind_==Boolean; }
+    bool is_unsigned() const { return kind_==Unsigned; }
     bool is_object() const { return kind_==Record; }
     bool is_array() const { return kind_==List; }
     bool is_string() const { return kind_==Text; }
@@ -85,10 +103,16 @@ public:
 
 private:
     friend class References;
+    friend struct detail::BufferAccess;
+    friend struct detail::LiveAccess;
     friend struct JsonWriter;
     struct Fields;
-    enum Kind { Null, Boolean, Signed, Unsigned, Real, Text, List, Record, Reference, Tagged };
+    struct View;
+    struct Handle;
+    enum Kind { Null, Boolean, Signed, Unsigned, Real, Text, List, Record, Reference, Tagged, Buffer, Live };
     Kind kind_ = Null;
+    // Internal call envelope hint, never serialized or propagated to children.
+    bool adaptive_reply_=false;
     union Payload {
         int64_t i;
         uint64_t u;
@@ -97,9 +121,10 @@ private:
         Array* array;
         Fields* fields;
         Value* tag;
+        View* view;
+        Handle* live;
     } data_{};
     static Value reference(uint64_t);
-    static Value tagged(const Value&);
     const Value* member(const std::string&) const;
     Array& elements();
     const Array& elements() const;
@@ -108,6 +133,7 @@ private:
 template<> std::string Value::get<std::string>() const;
 template<> bool Value::get<bool>() const;
 template<> int Value::get<int>() const;
+template<> int64_t Value::get<int64_t>() const;
 template<> uint64_t Value::get<uint64_t>() const;
 template<> double Value::get<double>() const;
 template<> Names Value::get<Names>() const;

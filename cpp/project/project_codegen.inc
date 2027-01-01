@@ -56,8 +56,11 @@ u64 code_shape(const FuncCode& c) {
     return fnv1a(StringView(reinterpret_cast<const char*>(c.a.code.data()),c.a.code.size()));
 }
 
-constexpr u64 magic=0x525554495346544CUL;
-constexpr usize capacity=262144;
+constexpr u64 magic=0x525554495346544DUL;
+constexpr usize header=3;
+// IR globals store their size in bytes as u32. The host also checks this
+// upper bound before consuming a single count supplied by the linker.
+constexpr usize max_words=0xffffffffUL/8;
 struct Entry { Function* fn; u64 original; Location loc; };
 inline Vec<Entry> entries;
 inline i32 catalog=-1;
@@ -66,28 +69,49 @@ void dispatch(Image& img,Module& m) {
     for (usize i=0;i<m.globals.size();++i)
         if (m.globals[i].name=="rutis_project_table") catalog=i32(i);
     if (catalog<0) return;
+    const i32 anchor=catalog;
+    catalog=i32(m.globals.size());
+    m.globals.emplace_back();
+    auto& pointer=m.globals[anchor];
+    if (pointer.size!=8 || pointer.tls || pointer.readonly || !pointer.relocs.empty())
+        fatal("rutis: invalid project catalog pointer");
+    pointer.zero=false;
+    pointer.data.resize(8,0);
+    pointer.relocs.push_back({0,-1,catalog,0});
+    usize words=header+1+project_exceptions.size();
     // A normal indirect native tail call through a writable data slot. All
     // ordinary callers and function-pointer tables link to this stable entry.
     for (auto* f:m.funcs) {
         auto loc=locate(f);
         if (loc.file.empty() || f->text_pos<0 || f->is_runtime) continue;
+        const auto& code=*static_cast<FuncCode*>(f->code);
+        // One slot, seven attributes, then each call and data relocation.
+        words+=8+2*(code.calls.size()+code.abs.size());
+        if (words>max_words) fatal("rutis: project catalog exceeds IR global size");
         entries.push_back({f,u64(f->text_pos),std::move(loc)});
         f->text_pos=img.a.pos();
         img.a.byte(0xff); img.a.byte(0x25);
-        img.link.relocs.push_back({u32(img.a.pos()),RelocKind::Rel32,false,catalog,i64(8*(1+entries.size()))});
+        img.link.relocs.push_back({u32(img.a.pos()),RelocKind::Rel32,false,catalog,i64(8*(header+entries.size()-1))});
         img.a.u32le(0);
     }
-    std::fprintf(stderr,"ftlc: %zu project entries\n",entries.size());
+    auto& table=m.globals[catalog];
+    table.name=".rutis.dispatch";
+    table.align=8;
+    table.zero=false;
+    table.data.resize(words*8,0);
+    table.size=u32(table.data.size());
+    std::fprintf(stderr,"ftlc: %zu project entries, %zu catalog words\n",entries.size(),words);
 }
 template<class At>
 void manifest(Module& m,u64 text,const Vec<u64>& globals,u64 tcb,At at) {
     if (catalog<0) return;
     const auto& g=m.globals[catalog];
-    if (!globals[catalog] || g.zero || g.readonly || g.data.size()<8*capacity)
+    const usize capacity=g.data.size()/8;
+    if (!globals[catalog] || g.zero || g.readonly || capacity<=header+entries.size())
         fatal("rutis: missing writable dispatch storage");
     auto* words=reinterpret_cast<u64*>(at(globals[catalog]));
-    words[0]=magic; words[1]=entries.size();
-    usize n=2+entries.size(), index=2;
+    words[0]=magic; words[1]=entries.size(); words[2]=capacity;
+    usize n=header+entries.size(), index=header;
     auto add=[&](u64 x) {
         if (n>=capacity) fatal("rutis: project manifest overflow");
         words[n++]=x;
@@ -115,6 +139,7 @@ void manifest(Module& m,u64 text,const Vec<u64>& globals,u64 tcb,At at) {
             }
         }
     }
+    if (n!=capacity) fatal("rutis: inconsistent project catalog size");
 }
 
 #ifdef RUTIS_ENGINE

@@ -94,6 +94,7 @@ const { Context, Fiber, Inject, Service, resolveConfig } = await import(cordisPa
 const cosmokit = await import(pathToFileURL(createRequire(cordisPath ?? fileURLToPath(import.meta.resolve('@deepseek-ai/cordis'))).resolve('@deepseek-ai/cosmokit')).href).catch(() => ({}))
 let peer
 const ctx = new Context()
+const builtins = new Set(Object.keys(ctx[Context.isolate]))
 let fibers
 let mounted = false
 let closing = false
@@ -119,7 +120,7 @@ const waitingHosts = new Map()
 // plugin-values: a plugin definition this runtime handed over comes back to
 // be described (`plugins.read`) and loaded as a row's entry
 // (docs/design-plugin-values-2026-10-25.md §5).
-const FEATURES = ['rows.v2', 'hosts', 'leaf.js', 'scopes', 'rows.announce', 'plugin-values']
+const FEATURES = ['rows.v2', 'hosts', 'leaf.js', 'scopes', 'rows.announce', 'plugin-values', 'rows.default-scope']
 
 // The logical event bus (#464, ./events.mjs, ./cordis-events.mjs): every
 // Cordis listener that is not internal/* is registered with the host, and
@@ -470,14 +471,13 @@ ctx.on('internal/status', fiber => {
   if (ended) endRow(ended[0])
 })
 
+// Cordis filters service notifications by isolation. Late publications and
+// withdrawals in child scopes must reach discovery just like host imports.
 ctx.on('internal/service', () => {
   if (slots.size) refresh()
   discoverLater()
-})
-// A host service waits for a name in any scope, an isolated one included,
-// whose changes the root's listener above does not hear (Cordis filters
-// internal/service by isolation): this one hears them all.
-ctx.on('internal/service', () => provideWaitingLater(), { global: true })
+  provideWaitingLater()
+}, { global: true })
 
 // What holds `name` in `scope`, if anything does.
 function holder(scope, name) {
@@ -731,7 +731,9 @@ async function loadRow([key, entry, config, isolate, inject, exports, place]) {
   if (rows.has(key)) throw new Error(`row ${key} is already loaded`)
   const names = Object.keys(exports ?? {})
   // A name the row isolates is exported in the scope of its label.
-  const labelOf = name => (isolate ?? []).find(([isolatedName]) => isolatedName === name)?.[1]
+  const labels = new Map(isolate ?? [])
+  const fallback = labels.get('')
+  const labelOf = name => labels.get(name) ?? (builtins.has(name) ? undefined : fallback)
   const ids = names.map(name => scopedId(name, labelOf(name)))
   for (const [index, name] of names.entries()) {
     if (name.includes('#')) throw new Error(`service name ${name} cannot be projected`)
@@ -745,7 +747,21 @@ async function loadRow([key, entry, config, isolate, inject, exports, place]) {
   let scope = ctx
   for (const [name, label] of isolate ?? []) {
     scopedId(name, label)
-    scope = scope.isolate(name, isolated(name, label))
+    if (name) scope = scope.isolate(name, isolated(name, label))
+  }
+  if (fallback) {
+    // Dynamic services have no name at load time. Allocate a local Cordis
+    // symbol on first access, retaining the builtins and explicit scopes.
+    const local = new Map()
+    const symbols = new Proxy(Object.create(scope[Context.isolate]), {
+      get(target, name, receiver) {
+        if (typeof name !== 'string' || labels.has(name) || builtins.has(name))
+          return Reflect.get(target, name, receiver)
+        if (!local.has(name)) local.set(name, Symbol(name))
+        return local.get(name)
+      },
+    })
+    scope = scope.extend({ [Context.isolate]: symbols })
   }
   const row = { key, rowName, plugin, fiber: undefined, inner: undefined, config, exports: ids, loading: true, scope, labelOf, chain, abort: new AbortController() }
   // Its plugin's file, by which a call of process.exit names it (#688).
@@ -816,7 +832,7 @@ async function loadRow([key, entry, config, isolate, inject, exports, place]) {
   // host published these before it heard that the row loaded, so they are
   // here at once; its `rutis/service` events cross the session afterwards
   // (#1030).
-  if (rows.get(key) === row) followRow(bus.rowId(key), () => providedNames(key, row))
+  if (rows.get(key) === row) followRow(key, bus.rowId(key), () => providedNames(key, row))
   // Ended while it loaded (rutis unloading it meanwhile forgot it).
   if (rows.get(key) === row && hasEnded(row)) endRow(key)
   return null
@@ -834,7 +850,7 @@ async function unloadRow(key) {
   // the other rows until it ends (§7.1 5).
   bus.withdraw(key, { emitting: true })
   rows.delete(key)
-  if (typeof rowId === 'string') forgetRow(rowId)
+  if (typeof rowId === 'string') forgetRow(key, rowId)
   for (const fiber of [row.fiber, row.inner]) if (fiber) unloaded.set(fiber, row)
   for (const id of row.exports) {
     const slot = slots.get(id)
@@ -886,7 +902,7 @@ async function describe(entry) {
   const version = typeof pkg?.version === 'string' ? pkg.version : undefined
   // A leaf plugin declares in code; one that declares no `provides` (an
   // SDK of 0.12 or later says so) has its services announced.
-  if (isLeaf(declared)) return { config: declared.config ?? null, inject: declared.inject, optional: declared.optional ?? [], provides: declared.provides, announces: declared.announces === true, version }
+  if (isLeaf(declared)) return { config: declared.config ?? null, inject: declared.inject, optional: declared.optional ?? [], provides: declared.provides, announces: declared.announces === true, ...(declared.events ? { events: declared.events } : {}), version }
   const plugin = declared
   const schema = plugin.Config ?? plugin.schema
   const provides = pkg?.rutis?.provides
@@ -896,6 +912,7 @@ async function describe(entry) {
     optional: optionalOf(plugin.optional),
     provides: provides ?? {},
     announces: provides === undefined,
+    ...(pkg?.rutis?.events ? { events: pkg.rutis.events } : {}),
     version,
     // A Cordis plugin, not a leaf one: what it injects from rows of this
     // runtime resolves in Cordis.

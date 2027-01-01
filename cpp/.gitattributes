@@ -1,2 +1,4 @@
 * text=auto eol=lf
-preempt/*.json linguist-generated=true
+archive/original/preempt/*.json linguist-generated=true
+archive/support.tar.xz binary linguist-generated=true
+archive/original.sha256 linguist-generated=true

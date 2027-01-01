@@ -16,7 +16,9 @@ int rust_invoke(void*,rutis::Module*) __attribute__((import_module("*")));
 }
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <bit>
 #else

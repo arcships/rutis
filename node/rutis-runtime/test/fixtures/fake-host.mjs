@@ -5,6 +5,7 @@
 // back (`events.call`), as the Rust host does. It provides `events-log`
 // (sync `add`) to the rows. Only what the tests need: one runtime, no
 // listeners of its own.
+import { localAddress } from '../local.mjs'
 import { createServer } from 'node:net'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -21,7 +22,7 @@ const isResult = value => value !== undefined && value !== null && value !== fal
 // instead of the session's (to be refused).
 export async function fakeHost(command, { hello, env } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'rutis-fake-host-'))
-  const path = join(directory, 'host.sock')
+  const path = localAddress(join(directory, 'host.sock'))
   const server = createServer()
   await new Promise(resolve => server.listen(path, resolve))
   const [program, script, ...rest] = command

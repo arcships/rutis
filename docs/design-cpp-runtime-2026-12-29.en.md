@@ -2,6 +2,8 @@
 
 [中文](design-cpp-runtime-2026-12-29.md)
 
+> Historical baseline. See the [current scope and acceptance tests](design-cpp-transition-2026-12-31.en.md) before using these results.
+
 Experimental implementation · [#1522](https://github.com/arcships/rutis/issues/1522)
 
 ## Problem

@@ -1,16 +1,19 @@
-# rutis core promise registry
+# rutis core and SDK promises
 
 [中文](guarantees.md) · [Quality standard](quality-standard.en.md) · [Quality status](quality-status.en.md)
 
-This registry lists rutis's **core promises (P0 invariants, Q3.1)** only — guarantees that users build on and cannot work around when they fail: dependency gating, exactly-once cleanup, rollback on failure with the old state still working, depending on service names rather than implementations, explicit failure across boundaries instead of silent degradation, explicit failure on interruption without false success or automatic retries of side effects, and nothing left behind on exit.
+This register lists the guarantees of the released kernel and the SDK. The [machine-readable registry](guarantees.json) records status and C++ candidate tests separately. A passing candidate test covers its documented scenario. The release decision also needs the [C++ acceptance evidence](../cpp/bench/guarantees.en.md).
 
 Ordinary contract behaviours and implementation details are not listed here; they are covered by their tests and public API snapshots directly (#1372, #1376). Withdrawn entries are removed from this table; history stays in `git log` and `CHANGELOG`.
 
-CI's `links` job runs `node tools/check-guarantees.mjs` as a forward form check: every row here is a core promise, matches across both languages, and every test listed in its verification column exists and carries a `guarantee: <id>` marker.
+CI runs `node tools/check-guarantees.mjs` to check the IDs, categories, status, links, and original test names and markers in both languages. Run with `--write` to refresh the totals.
 
 ## Counts
 
-- Core promises total: **40** (33 verified, 7 partly verified, 0 not verified).
+<!-- counts -->
+- **41** core promises (33 verified, 8 partly verified, 0 unverified).
+- **1** SDK promises (0 verified, 1 partly verified, 0 unverified).
+<!-- end counts -->
 - Pre-release check (Q9.4.4): unverified core promises must be **0**.
 
 ---
@@ -100,4 +103,4 @@ CI's `links` job runs `node tools/check-guarantees.mjs` as a forward form check:
 
 | Guarantee | What | Kind | Status | Evidence | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `sdk/managed-timers` | Managed `ctx.timeout` / `ctx.interval` are cancelled on unload and never fire afterwards; a naturally finished timeout detaches from the unload stack; an interval starts its next period only after the previous callback (including an async one) finishes, so ticks never overlap; the returned cancel handle is idempotent and safe inside the callback; an in-flight callback is cancelled and awaited in Rust/Python and awaited as a Promise in Node/Bun; callback errors/rejections are reported per row and do not take down the shared process; native Cordis plugins do not get these methods; bare timers/sockets/pools remain the author's responsibility. Scope: Rust, Node leaf, Bun, Python; Swift/Kotlin are not covered by this guarantee in 0.25 | core promise | partly verified | `rutis/tests/managed_timers.rs::timeout_fires_once_normally`, `::timeout_cancelled_early_does_not_fire`, `::timeout_does_not_fire_when_plugin_unloads_before_delay`, `::interval_fires_multiple_times_and_stops_on_unload`, `::interval_does_not_overlap_slow_async_callbacks`, `::timer_registration_during_unload_and_after_dispose_is_refused`, `::timer_callback_error_and_panic_are_contained_and_reported_to_error_sink`, `::unload_cancels_and_awaits_inflight_timer_drop_before_earlier_lifo_cleanup`; Node `node/rutis-runtime/test/managed-timers.test.mjs`, Bun `bun/rutis-bun/test/managed-timers.test.ts`, Python `python/rutis/tests/test_managed_timers.py`; the eight configurations of `specs/managed-timers` | design D1–D8; Go/Swift/Kotlin single-row timers follow |
+| `sdk/managed-timers` | Managed `ctx.timeout` / `ctx.interval` are cancelled on unload and never fire afterwards; a naturally finished timeout detaches from the unload stack; an interval starts its next period only after the previous callback (including an async one) finishes, so ticks never overlap; the returned cancel handle is idempotent and safe inside the callback; an in-flight callback is cancelled and awaited in Rust/Python and awaited as a Promise in Node/Bun; callback errors/rejections are reported per row and do not take down the shared process; native Cordis plugins do not get these methods; bare timers/sockets/pools remain the author's responsibility. Scope: Rust, Node leaf, Bun, Python; Swift/Kotlin are not covered by this guarantee in 0.25 | SDK promise | partly verified | `rutis/tests/managed_timers.rs::timeout_fires_once_normally`, `::timeout_cancelled_early_does_not_fire`, `::timeout_does_not_fire_when_plugin_unloads_before_delay`, `::interval_fires_multiple_times_and_stops_on_unload`, `::interval_does_not_overlap_slow_async_callbacks`, `::timer_registration_during_unload_and_after_dispose_is_refused`, `::timer_callback_error_and_panic_are_contained_and_reported_to_error_sink`, `::unload_cancels_and_awaits_inflight_timer_drop_before_earlier_lifo_cleanup`; Node `node/rutis-runtime/test/managed-timers.test.mjs`, Bun `bun/rutis-bun/test/managed-timers.test.ts`, Python `python/rutis/tests/test_managed_timers.py`; the eight configurations of `specs/managed-timers` | design D1–D8; Go/Swift/Kotlin single-row timers follow |

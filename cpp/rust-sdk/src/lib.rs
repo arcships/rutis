@@ -2,16 +2,45 @@
 //! All runtime and service traffic is brokered by the Rutis host.
 pub mod native;
 pub use native::{NativeContext, NativePlugin};
+mod argument;
+mod timers;
 mod wire;
+pub use argument::{Argument, Reference, RemoteError, Tag};
 pub use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+pub use timers::Timer;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 pub const PLUGIN_API: u32 = 3;
 pub const RUNTIME: &str = "rutis-rust-runtime:1";
+
+/// Features can be checked by package managers without loading a library.
+pub const PROCESS_FEATURES: &[&str] = &[
+    "dependencies",
+    "optional",
+    "sync",
+    "async",
+    "events",
+    "waterfall",
+    "cancellation",
+    "managed-timers",
+    "tagged-values",
+    "callbacks",
+    "remote-objects",
+    "named-errors",
+];
+pub const NATIVE_FEATURES: &[&str] = &[
+    "dependencies",
+    "optional",
+    "sync",
+    "events",
+    "waterfall",
+    "cancellation",
+    "state-migration",
+];
 
 /// This declaration supplies both --rutis-manifest and rows.schema.
 pub struct Definition {
@@ -20,6 +49,7 @@ pub struct Definition {
     inject: Vec<String>,
     optional: Vec<String>,
     listeners: Vec<String>,
+    needs: Vec<String>,
     config: Value,
 }
 
@@ -31,6 +61,7 @@ impl Definition {
             inject: vec![],
             optional: vec![],
             listeners: vec![],
+            needs: vec![],
             config: Value::Null,
         }
     }
@@ -43,6 +74,42 @@ impl Definition {
             );
         }
         self
+    }
+    /// The caller receives an awaitable. The request remains cancellable.
+    pub fn provide_async(mut self, service: &str, methods: &[&str]) -> Self {
+        self = self.needs("async");
+        let exports = self.provides.entry(service.into()).or_default();
+        for method in methods {
+            assert!(
+                exports.insert((*method).into(), "async").is_none(),
+                "duplicate method: {service}.{method}"
+            );
+        }
+        self
+    }
+    pub fn needs(mut self, capability: &str) -> Self {
+        if !self.needs.iter().any(|n| n == capability) {
+            self.needs.push(capability.into())
+        }
+        self
+    }
+    fn validate(&self, native: bool) -> Result<()> {
+        let available = if native {
+            NATIVE_FEATURES
+        } else {
+            PROCESS_FEATURES
+        };
+        for feature in &self.needs {
+            if !available.contains(&feature.as_str()) {
+                let why = if native && PROCESS_FEATURES.contains(&feature.as_str()) {
+                    "unsupported by native Rust ABI 1, publish as a Rust process plugin"
+                } else {
+                    "unsupported by this Rust SDK profile"
+                };
+                return Err(format!("{}: {feature}: {why}", self.name).into());
+            }
+        }
+        Ok(())
     }
     pub fn require(mut self, service: &str) -> Self {
         self.inject.push(service.into());
@@ -74,7 +141,7 @@ impl Definition {
             ""
         };
         json!({"manifest":1,"pluginApi":PLUGIN_API,"protocol":5,"runtime":RUNTIME,
-               "sdk":env!("CARGO_PKG_VERSION"),"platform":format!("{os}/{arch}{abi}"),
+               "sdk":env!("CARGO_PKG_VERSION"),"capabilities":PROCESS_FEATURES,"requires":self.needs,"platform":format!("{os}/{arch}{abi}"),
                "plugins":{(self.name.clone()):self.describe()}})
     }
 }
@@ -93,6 +160,35 @@ pub trait Plugin: Sized + Send + Sync + 'static {
     ) -> Result<Value> {
         Err(format!("unknown method: {service}.{method}").into())
     }
+    /// Override for tagged values, callback parameters or object proxies.
+    fn call_arguments(
+        &self,
+        ctx: &Context<'_>,
+        service: &str,
+        method: &str,
+        args: &[Argument],
+    ) -> Result<Argument> {
+        let data = Argument::json_args(args)?;
+        self.call(ctx, service, method, &data).map(Argument::Data)
+    }
+    fn call_async(
+        &self,
+        ctx: &Context<'_>,
+        service: &str,
+        method: &str,
+        args: &[Argument],
+    ) -> impl std::future::Future<Output = Result<Argument>> {
+        async move { self.call_arguments(ctx, service, method, args) }
+    }
+    fn event_arguments(
+        &self,
+        ctx: &Context<'_>,
+        name: &str,
+        args: &[Argument],
+    ) -> Result<Argument> {
+        let data = Argument::json_args(args)?;
+        self.event(ctx, name, &data).map(Argument::Data)
+    }
     fn event(&self, _ctx: &Context<'_>, _name: &str, _args: &[Value]) -> Result<Value> {
         Ok(Value::Null)
     }
@@ -107,9 +203,11 @@ struct Lifetime {
     imports: BTreeMap<String, String>,
     closed: AtomicBool,
     effects: Mutex<Vec<Cleanup>>,
+    timers: Arc<timers::Timers>,
 }
 impl Drop for Lifetime {
     fn drop(&mut self) {
+        self.timers.stop();
         for cleanup in self
             .effects
             .get_mut()
@@ -123,8 +221,9 @@ impl Drop for Lifetime {
 }
 
 pub struct Context<'a> {
-    life: &'a Lifetime,
+    life: &'a Arc<Lifetime>,
     request: &'a wire::Request,
+    next: Option<&'a Argument>,
 }
 impl Context<'_> {
     pub fn id(&self) -> &str {
@@ -157,7 +256,9 @@ impl Context<'_> {
         if self.cancelled() {
             return Err("instance cancelled".into());
         }
-        if !args.is_array() || !matches!(mode, "emit" | "serial" | "parallel" | "bail") {
+        if !args.is_array()
+            || !matches!(mode, "emit" | "serial" | "parallel" | "bail" | "waterfall")
+        {
             return Err("invalid event arguments or mode".into());
         }
         self.request.invoke(
@@ -177,6 +278,7 @@ pub fn serve<P: Plugin>() -> Result<()> {
         println!("{}", def.manifest());
         return Ok(());
     }
+    def.validate(false)?;
     wire::serve::<P>(def)
 }
 
@@ -196,6 +298,25 @@ mod tests {
         assert_eq!(m["plugins"]["greeter"]["provides"]["hello"]["read"], "sync");
     }
     #[test]
+    fn profile_mismatch_is_diagnosed() {
+        let d = Definition::new("live").needs("async").needs("async");
+        assert!(d.validate(false).is_ok());
+        assert_eq!(d.manifest()["requires"], json!(["async"]));
+        assert!(d
+            .validate(true)
+            .unwrap_err()
+            .to_string()
+            .contains("publish as a Rust process plugin"));
+        assert!(Definition::new("live")
+            .needs("state-migration")
+            .validate(false)
+            .is_err());
+        assert!(Definition::new("live")
+            .needs("unsupported")
+            .validate(true)
+            .is_err());
+    }
+    #[test]
     fn cleanup_is_lifo_even_after_failure() {
         let log = std::sync::Arc::new(Mutex::new(vec![]));
         let life = Lifetime {
@@ -204,6 +325,7 @@ mod tests {
             imports: BTreeMap::new(),
             closed: false.into(),
             effects: Mutex::new(vec![]),
+            timers: Arc::default(),
         };
         for n in 0..3 {
             let log = log.clone();

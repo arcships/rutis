@@ -24,7 +24,8 @@ void init() {
     auto add=[](const char* path,const char* code) {
         base[path]=code;
         String name=path;
-        if (name.ends_with(".cpp") && name.starts_with("cpp/src/") && name!="cpp/src/main.cpp")
+        if (name.ends_with(".cpp") && name.starts_with("cpp/src/") &&
+            name!="cpp/src/main.cpp" && name!="cpp/src/no_network.cpp")
             units.push_back(name);
     };
 #include "project_sources.inc"

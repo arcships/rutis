@@ -1,0 +1,23 @@
+{
+  "baseline": "22289a1cac0b9cf113b7bd9dfe6b5204090d5a93",
+  "py": "\nfrom rutis import define_plugin\ndef apply(ctx, config):\n    class Probe:\n        def mapping(self): return {1:\"a\",\"1\":\"b\"}\n        def items(self): return {\"abc\",\"xyz\"}\n        def plain(self): return 17\n        def binary(self): return b\"abc\"\n    ctx.provide(\"probe\",Probe())\nplugin=define_plugin(apply,provides={\"probe\":{n:\"sync\" for n in [\"mapping\",\"items\",\"binary\",\"plain\"]}})\n",
+  "js": "\nimport {definePlugin} from 'SDK'\nexport default definePlugin({inject:['probe'],apply(ctx){\n  const p=ctx.use('probe')\n  ctx.provide('reader',{async read() {\n    const result={}\n    for (const [k,fn] of Object.entries({\n      map:()=>{const m=p.mapping();return [m instanceof Map,m.get(1),m.get(\"1\")]},\n      set:()=>{const s=p.items();return [s instanceof Set,...[...s].sort()]},\n      binary:()=>[...p.binary()], plain:()=>p.plain()\n    })) {try {result[k]=fn()} catch(e) {result[k]=String(e).slice(0,380)}}\n    return result\n  }})\n}})\n",
+  "rust_values": {
+    "map": [
+      true,
+      "a",
+      "b"
+    ],
+    "set": [
+      true,
+      "abc",
+      "xyz"
+    ],
+    "binary": [
+      97,
+      98,
+      99
+    ],
+    "plain": 17
+  }
+}

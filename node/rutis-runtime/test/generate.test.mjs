@@ -125,7 +125,7 @@ test('relocatable mounts address the runtime and plugins from the npm project', 
     assert.match(rust, /\.join\("plugin\.ts"\)/)
     assert.match(rust, /\.join\("\.\.\/\.\.\/?"\)/)
     // No absolute path but the build-time default of the root itself.
-    assert.equal(rust.split(temporary).length - 1, 1)
+    assert.equal(rust.split(JSON.stringify(temporary).slice(1, -1)).length - 1, 1)
   })
 })
 
@@ -299,7 +299,7 @@ test('ordinary imported interfaces participate in Cargo regeneration', async () 
   `, async (file, temporary) => {
     const imported = join(temporary, 'settings.ts')
     await writeFile(imported, 'export interface Settings { initial: number }')
-    assert.ok(generate(file, root).inputs.includes(imported))
+    assert.ok(generate(file, root).inputs.some(path => resolve(path) === imported))
     await writeFile(imported, 'export interface Settings { initial: { value: number } }')
     assert.throws(() => generate(file, root), /not assignable to type 'number'/)
   })

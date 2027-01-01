@@ -1,3 +1,4 @@
+import { localAddress } from './local.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConnection, createServer } from 'node:net'
@@ -21,7 +22,7 @@ test('the codec adds no separator and escapes newlines inside strings', () => {
 
 test('a unix channel frames each message as one line, both ways', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'rutis-channel-'))
-  const path = join(directory, 'peer.sock')
+  const path = localAddress(join(directory, 'peer.sock'))
   const server = createServer()
   const accepted = new Promise(resolve => server.once('connection', resolve))
   await new Promise(resolve => server.listen(path, resolve))
@@ -92,7 +93,7 @@ test('an invalid fd spec is incompatible, not retryable', async () => {
 // Two connected sockets: ours framed as a channel with `options`, theirs raw.
 async function framedPair(options) {
   const directory = await mkdtemp(join(tmpdir(), 'rutis-limit-'))
-  const path = join(directory, 'peer.sock')
+  const path = localAddress(join(directory, 'peer.sock'))
   const server = createServer()
   const accepted = new Promise(resolve => server.once('connection', resolve))
   await new Promise(resolve => server.listen(path, resolve))
@@ -135,7 +136,8 @@ test('bytes without a newline stop at the limit, whatever keeps coming', async (
   ended.then(() => { writing = false })
   const chunk = Buffer.alloc(256, 'x')
   // Keep writing until the channel gives up: it must, without a newline.
-  const write = () => { if (writing && !theirs.destroyed) theirs.write(chunk, write) }
+  // A pipe can complete writes on nextTick indefinitely. Let the reader run.
+  const write = () => { if (writing && !theirs.destroyed) theirs.write(chunk, () => setImmediate(write)) }
   write()
   assert.match(await ended, /over the limit of 1024 bytes/)
   assert.deepEqual(received, [])

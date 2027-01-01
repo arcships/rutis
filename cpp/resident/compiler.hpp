@@ -3,18 +3,16 @@
 #include <string>
 
 namespace rutis::resident {
-struct Transform {
-    virtual ~Transform() = default;
-    virtual int eval(int x, int state) const = 0;
-    virtual std::string suffix() const { return {}; }
+struct ModuleImage {
+    virtual ~ModuleImage() = default;
+    virtual void apply(void* frame) const = 0;
 };
 
 class Compiler {
 public:
     Compiler();
     ~Compiler();
-    std::unique_ptr<Transform> module(const std::string& source,bool diagnostic=false);
-    std::unique_ptr<Transform> compile(const std::string& source, bool diagnostic);
+    std::unique_ptr<ModuleImage> module(const std::string& source);
 private:
     struct Worker;
     std::unique_ptr<Worker> worker;

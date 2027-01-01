@@ -1,12 +1,16 @@
 # Experimental Rutis C++20 host
 
+[Architecture audit and feature inventory](bench/architecture-audit.en.md) · [Implementation, migration and release criteria](../docs/design-cpp-transition-2026-12-31.en.md)
+
+[Calling PyPI and npm packages in one process](embedded.en.md) · Optional CPython and Node.js host, isolation and measurements
+
 [中文](README.md) · [Core decision and Rust FFI comparison](../docs/design-cpp-core-2026-12-30.en.md)
 
 > **Experimental scope** This directory builds separately and is outside the release train. The protocol profile, package format, C++ API and native Rust entry may change. Keep existing applications on the released host. Only load trusted sources and libraries. In-process plugins share the host's privileges.
 >
 > [Acceptance and compatibility #1522](https://github.com/arcships/rutis/issues/1522) · [FTLC #1523](https://github.com/arcships/rutis/issues/1523) · [Upgrade recovery #1524](https://github.com/arcships/rutis/issues/1524) · [Native Rust #1525](https://github.com/arcships/rutis/issues/1525)
 
-Start with the CMake build and its baseline tests. The resident FTLC frontend, project editor and preemptive scheduler have separate build entry points. Benchmark data describes the recorded environment only.
+Start with the [CMake profiles](#cmake-build-profiles). The FTLC project editor has a separate build. The preemptive scheduler, fixed-function demo and modified garbage collectors are [archived](archive/README.en.md).
 
 Start with [project creation, dependency installation, hot reload and delivery](packages.en.md). See the [standalone CMake extension example](examples/extension/main.cpp) for embedding.
 
@@ -20,7 +24,7 @@ Start with [project creation, dependency installation, hot reload and delivery](
 
 The standard host resolves `cpp:counter`. See the [source guide](modules.en.md), [two C++ plugins and Python](examples/modules/rutis.json), [migration](examples/modules/updates/counter-v2.cpp) and [acceptance test](tests/modules.py). Only use check, dev, run or invoke with trusted code. FTLC compiles and links modules in the host process. CMake builds require a platform compiler and load temporary shared libraries. Reload replaces the module and affected consumers. Plugins migrate explicit snapshots.
 
-`Host::inspect()` and the stdio `inspect` request show bindings, generations, methods, module files and resource counts. Use `Host::call_async` for application calls into native, process and remote services. Drive `poll` to receive replies. Synchronous plugin calls retain their wait-cycle checks. Inject an `Executor` into Core or Host. Alternatively run `python -B cpp/preempt/build.py --auto --entry cpp/src/main.cpp --workers 1 --spares 0 --out target/ftlc/modules-scheduler/rutis-host.exe` for a source host with the FTLC fiber scheduler. In-memory modules themselves have no automatic preemption points.
+`Host::inspect()` and the stdio `inspect` request show bindings, generations, methods, module files and resource counts. Use `Host::call_async` for application calls into native, process and remote services. Drive `poll` to receive replies. Synchronous plugin calls retain their wait-cycle checks. Inject an `Executor` into Core or Host. Use a process when a blocked or faulty plugin must be stopped independently.
 
 ### FTLC development build
 
@@ -30,10 +34,10 @@ From the root of a trusted, complete checkout on Windows 11 x64, start with 64-b
 python -B cpp/reproduce_ftlc.py
 ```
 
-This copies the required sources into a fresh temporary directory, provisions [pinned tools](ftlc.lock.json) and test dependencies and runs the 21 Release host groups, integrity failures, resident edits, project compilation and single-worker scheduling. It extracts the SDK, calls two C++ plugins and one Python plugin, then runs the plugin workflow with the packaged tools. A skip or missing required result fails the run. No prior FTLC, MSYS2, Node, Go, CMake or Rust installation is required.
+The script stages a clean copy, verifies [pinned dependencies](ftlc.lock.json), builds the Release host and checks 64 required test groups, invalid inputs and project edits. It unpacks the SDK, calls two C++ plugins and one Python plugin, and exercises the packaged author tools. A missing required result fails verification. The script provisions FTLC, Node, Go and test dependencies. CMake, MSYS2 and Rust are optional.
 
-- Success prints `PASS verified upstream, tests and SDK` and the absolute ZIP path. Find `rutis-cpp-modules-win64.zip`, its `.sha256` sidecar, `build.log` and `report.json` under `target/ftlc-repro/`. The report includes tool versions, step timings, upstream digests before and after, raw frontend counters for the full pass and edits, fallback reasons and service replies. The script packages twice with different text line endings and compares the ZIP hashes. Only the regular host ships. The separate development hosts and scheduler builds are tested in temporary storage.
-- `--host-only` omits the separate compiler experiments. After a successful run, `--offline` rebuilds and retests from the verified downloads and npm cache. Select or transport the cache with `--cache PATH` (default `target/ftlc-repro/cache`). Local network tests still run offline. Each build starts without previous compiler output and leaves the checkout's `node_modules` alone.
+- Success prints `PASS verified upstream, tests and SDK` and the absolute ZIP path. Find `rutis-cpp-modules-win64.zip`, its `.sha256` sidecar, `build.log` and `report.json` under `target/ftlc-repro/`. The report includes tool versions, step timings, upstream digests before and after, raw frontend counters for the full pass and edits, fallback reasons and service replies. The script packages twice with different text line endings and compares the ZIP hashes. Only the regular host ships. The project editor runs in the temporary workspace.
+- `--host-only` omits the project editor checks. After a successful run, `--offline` rebuilds and retests from the verified downloads and npm cache. Select or transport the cache with `--cache PATH` (default `target/ftlc-repro/cache`). Local network tests still run offline. Each build starts without previous compiler output and leaves the checkout's `node_modules` alone.
 - [FTLC 0.4.27](https://github.com/rysana-os/ftlc/releases/tag/0.4.27) uses commit `7e7f8b3c66b0788b1460b643a3eeab1c93bbea28`. Downloads and cache hits are checked by SHA-256. For the source digest, sort files under `src/` and `LICENSE` by relative path. Hash the sequence of lowercase SHA-256, two spaces, UTF-8 path with forward slashes and LF for each file. Patches apply only to private copies. On `SHA-256 mismatch`, quarantine the named cache entry and fetch it again from a trusted upstream. Keep the lock intact.
 - Redistribute the SDK with the Rutis `LICENSE`, [FTLC MIT notice](https://github.com/rysana-os/ftlc/blob/7e7f8b3c66b0788b1460b643a3eeab1c93bbea28/LICENSE) in `FTLC-LICENSE`, `docs/apache-2.0.txt` and [OpenSSL license](https://openssl-library.org/source/license/) in `OPENSSL-LICENSE`. The host embeds a modified compiler. The standalone compiler, test interpreter, Node and Go toolchains stay outside the SDK.
 
@@ -52,16 +56,6 @@ python cpp/build_ftlc.py --release --out-dir target/ftlc/release --test
 
 Defaults are `-std=c++23 -O0 -j4 --cache=off`. Release uses `-O3`. Each invocation compiles the full host, including after a single-function change. On Windows run `python -B cpp/bench/ftlc_build.py` for compiler and first-call timing. See the [measurements](bench/ftlc.en.md).
 
-### Experimental preemption for native plugins
-
-Run `python -B cpp/preempt/build.py --auto --test --workers 1 --spares 0` to verify automatic scheduling. The compiler selects interruptible loops and restricts migration when callbacks access thread-bound state. See [scheduling inference](preempt/auto.en.md) and [single-worker results for pipes, disk, DNS, connections, locks and libraries](preempt/extended.en.md).
-
-`--auto` learns the duration of eligible third-party DLL imports. Frequent short calls can run directly on the worker after warmup. The first unexpected stall can then block that worker. Use `--foreign-mode guarded` for isolation from the outset. See [coverage, thread affinity and sporadic blocking measurements](preempt/learning.en.md).
-
-Use `--async` for FTLC interrupts, cross-thread fiber migration, work stealing and bounded compensation for blocked workers. See [requirements, limits and comparisons](preempt/async.en.md).
-
-On Windows x64, run `python -B cpp/preempt/build.py --test --workers 1` to build the dedicated FTLC and run the infinite-loop regression. The compiler inserts scheduling checks into loops in selected sources. The host multiplexes stackful coroutines over a bounded set of workers. Regular builds keep the original thread pool. See [usage, limits and measurements](preempt/README.en.md).
-
 ### Project-wide FTLC function discovery
 
 On Windows x64, run these commands from the repository root, then edit function bodies in `cpp/src` or `cpp/include`. The development host retains the AST, type tables and call graph. For a supported edit in `cpp/src`, it rechecks, compiles and switches just that function in process, then reclaims its prior AST, machine code and literals known to stay local. Strings whose addresses may escape remain pinned. Header changes require a full check. Logs show `mode=body` for a single body and `mode=full` for a complete pass. No function registration is needed. Use trusted code only. See [coverage, errors and measurements](bench/project.en.md).
@@ -70,35 +64,44 @@ Agents can [edit resident source directly](bench/buffers.en.md) in a trusted `--
 
 ```powershell
 python -B cpp/project/build.py
-.\target\ftlc\project\rutis-project.exe dev cpp/resident/example --project
+.\target\ftlc\project\rutis-project.exe dev cpp/examples/development --project
 ```
 
-### Resident FTLC development host
+### CMake build profiles
 
-On Windows x64 start the [resident development host](bench/resident.en.md). Save `transform.cpp` or `unavailable.cpp` to compile, verify and reload in the same process. Use trusted code only. See [usage and diagnostics](../docs/design-cpp-resident-2026-12-28.en.md).
+Use CMake 3.22+, a C++20 compiler and threads. A native application can build and install [Core alone](examples/core). Its CMake import is `find_package(rutis CONFIG REQUIRED COMPONENTS core)` with `rutis::core`.
 
-```powershell
-.\target\ftlc\resident\rutis-host-ftlc.exe dev cpp/resident/example --resident
-```
+~~~sh
+cmake -S cpp -B target/core -DRUTIS_BUILD_HOST=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
+cmake --build target/core --config Release --parallel 3
+ctest --test-dir target/core -C Release --output-on-failure --no-tests=error
+cmake --install target/core --config Release --prefix target/rutis-core
+~~~
 
-### CMake static library and compatibility testing
+The standard Host adds project loading, sessions, builtin services and the executable. Use `-S cpp` for a standalone build or the repository root for the integrated build. These switches are independent within Host.
 
-Use CMake 3.22 or later, a C++20 compiler and OpenSSL development files.
+| Switch | Default | Effect |
+|---|---|---|
+| `RUTIS_NODES` | ON | Network links and TLS require OpenSSL development files. OFF retains local processes and custom channels. |
+| `RUTIS_SOURCE_MODULES`, `RUTIS_RUST_NATIVE` | ON | C++ source plugins and trusted Rust dynamic libraries. Disable them separately. Prelinked services remain available. |
+| `RUTIS_PYTHON`, `RUTIS_NODE`, `RUTIS_BUN`, `RUTIS_GO`, `RUTIS_SWIFT`, `RUTIS_RUST` | ON | Register individual process adapters. Install only the engines a project uses. |
+| `RUTIS_INSTALL_TOOLS` | ON | Install author tools and templates. |
+| `RUTIS_FFI` | OFF | Build the C application library and bindings. See the [binding setup](../docs/design-cpp-transition-2026-12-31.en.md). |
+| `RUTIS_EMBEDDED_PACKAGES` | OFF | Additional [CPython and libnode executable](embedded.en.md), with separate dependencies. |
 
-```sh
-cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release
-cmake --build target/cpp --config Release --parallel 3
-ctest --test-dir target/cpp -C Release --output-on-failure
-cmake --install target/cpp --config Release --prefix target/rutis-cpp
-```
+For a regular package use `cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release`, build and install as below. For a local subset use `ctest --test-dir target/cpp -C Release --output-on-failure --no-tests=error`. CMake discovers available test tools at configure time. Use `-DBUILD_TESTING=OFF -DRUTIS_EXAMPLES=OFF` to omit tests and examples. The full check below also needs Git history, Python 3.12+, Node 22+, npm, Go 1.24+, Bun, the OpenSSL CLI and a compiler available to source plugins. Use a fresh build directory per toolchain.
 
-Use `-S cpp` for a standalone build. Pass `-DBUILD_TESTING=OFF -DRUTIS_EXAMPLES=OFF` for just the host and library. Local Windows verification used MSYS2 UCRT64 GCC 16.2 and Ninja. Put the UCRT64 bin directory first on PATH and pass `-G Ninja`. MinSizeRel uses `-O2` on MinGW GCC 16.2.0 to avoid a linker error with its static libstdc++.
-
-The core test reads `specs/config-schema/cases.json` in this repository. Python 3.12 or later enables embedding, local calls and watcher tests. Go 1.24 or later builds the existing weather fixture. To enable the Node 22+ interop test, run this command at the repository root before configuring CMake.
-
-```sh
+~~~sh
+python -m pip install "websockets>=15,<17" "psutil>=6,<8" "pyyaml>=6,<7"
 npm ci --prefix node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund
-```
+npm ci --prefix node/rutis --ignore-scripts --no-audit --no-fund
+cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON
+cmake --build target/cpp --config Release --parallel 3
+cmake --install target/cpp --config Release --prefix target/rutis-cpp
+python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-evidence
+~~~
+
+On Windows use an MSVC developer shell or an MSYS2 UCRT64 shell with its bin directory first on PATH and Ninja. Specify `OPENSSL_ROOT_DIR` for a nonstandard installation. Bundling the runtime DLLs is separate from installing development headers. The [workflow](../.github/workflows/cpp.yml) adds author-specific checks including real crates, Swift, Kotlin and both type checkers. Missing required tests leave the acceptance report incomplete.
 
 ## What developers see
 
@@ -120,8 +123,8 @@ Hej, Ana!
 The [example](examples/native/main.cpp) also serves a Python plugin from native code. Add the installation prefix to the application's `CMAKE_PREFIX_PATH` and link with these lines.
 
 ```cmake
-find_package(rutis CONFIG REQUIRED)
-target_link_libraries(app PRIVATE rutis::rutis)
+find_package(rutis CONFIG REQUIRED COMPONENTS host)
+target_link_libraries(app PRIVATE rutis::host)
 ```
 
 Drive the graph from one owner thread. Use `Core::reconcile_async(plugins)` and call `Core::poll()` on each loop turn. With a `Host`, call `load(file)` and keep driving `poll(timeout)`. Check the row state or published services before calling a plugin. During `starting` the new services stay private. Changing `revision` replaces a native implementation.
@@ -138,7 +141,7 @@ auto greeting = reply->get();  // "Hello, Ana!" or the service exception
 
 For native services, `call_async` returns immediately on both Core and Host. Pending `get()` throws `call pending`. A generation accepts up to 16 outstanding calls, then returns `native service queue full`. The worker pool grows to 64 threads and keeps at most four idle. Host adapters, wire dispatch and application event handlers registered with `Host::on` still use the owner.
 
-Synchronous native calls pump the loop and default to a one-second deadline. `Host::set_call_timeout` changes it, with zero disabling it. Explicit `reconcile_transactional` waits for native candidates for up to one second before rollback. The convenience methods `reconcile`, `settle` and initial `Host::load` allow short startup work to finish. They can return with pending rows. Use `poll` for a nonblocking turn.
+Application calls default to unlimited time. Use `Core::set_call_timeout` or `Host::set_call_timeout` for a deadline. Zero restores unlimited calls. A queued timeout can certify the work never started. A running call may already have changed external state. Check its outcome before retrying. `reconcile` and `settle` allow up to 500 ms for native progress. Initial loading can return with pending rows. A native update transaction waits up to 30 seconds for candidates. Use `poll` for one nonblocking Core turn.
 
 **Plugin authors** can use this checkout's Python SDK in PowerShell. Plugins execute local code. Run only projects you trust.
 
@@ -183,7 +186,7 @@ registry.add("custom", registry.at("py"));
 rutis::Host host({}, registry);
 ```
 
-Registering it twice throws `duplicate runtime: custom`. A custom adapter returns a `RuntimePlan` containing the entry, candidate commands and watched paths. Each command must implement local protocol 5. A separate in-memory transport test covers handshake, mount, invocation and disposal. An incompatible version throws `memory: incompatible session, expected protocol 5`.
+Registering it twice throws `duplicate runtime: custom`. A custom adapter returns a `RuntimePlan` containing the entry, candidate commands and watched paths. Each command must implement local protocol 5. A separate in-memory transport test covers handshake, mount, invocation and disposal. A protocol 4 peer throws `memory: incompatible session, expected protocol 5, peer protocol 4, upgrade the peer SDK and rebuild the plugin`.
 
 ## Embedding API changes
 
@@ -227,16 +230,16 @@ The listener prints `rutis-host: listening on public 0.0.0.0:7443` and then `dev
 
 Other threads may submit `Core::dispose`, `restart`, `update`, `request_stop` or `Host::request_stop`. Dispose and restart signal cancellation immediately. Concurrent disposals share one completion. Read `error` after `done.load()`. A config update validates the affected native consumers against private services. Failure leaves their old generations running. There is no distributed atomic commit across nodes.
 
-Disposal withdraws services, cancels pending calls with `plugin cancelled` and waits for that generation's callbacks before running cleanup in reverse order. Long-running code should check `ctx.cancelled()`. After a 100 ms native shutdown grace period the old mailbox closes. A late return can release its own resources without publishing to the new graph. Use owning captures for resources that may outlive shutdown. An uncooperative callback can keep a worker and its dependencies alive indefinitely. Shared locks, CPU exhaustion and process crashes require separate isolation. See the [blocked plugin tests](tests/async.cpp).
+Consumers stop before their providers. The provider still sees its own generation during cleanup until the withdrawal step. Registered cleanup runs once in reverse order. Check `ctx.cancelled()` in long tasks. Shutdown shares one budget across the graph, 10 seconds by default. Inspect `Host::shutdown_report()` for unfinished steps or a forced exit. Capture late resources by value or shared ownership. A stuck native callback can retain a worker and resources after shutdown. See the [blocked task tests](tests/async.cpp) and [lifecycle tests](tests/lifetime.cpp).
 
 ## Compatibility
 
-- Local sessions use protocol 5 over loopback TCP with a one-time credential. C++, Python, Node and Go were tested locally. Bun and Swift launch adapters are unverified. Go and Swift use explicit `binaries`. Directory scanning and idle process retirement are unavailable.
-- Instances are activated with `create_instance(group, id, parent)`, inspected with `status()`, called with `call_instance` and closed with `close_instance`. IDs are unique in the host. Templates stay dormant until activated. Each active copy has its own declared service labels and can use its parent's services. Closing a parent closes its subtree.
-- Local protocol 5 supports synchronous and asynchronous calls, callbacks, proxies and selected tagged values. Peers that negotiate `chunked` can transfer frames larger than 16 MiB. The default reassembly limit is 256 MiB. `RUTIS_MAX_TRANSFER` is a positive byte count. `Host::set_call_timeout` opts into an explicit deadline. `--shutdown-timeout` and `RUTIS_SHUTDOWN_TIMEOUT` take seconds and default to 10.
+- Protocol 5 sessions cover Python, Node, Bun, Go, Swift and prebuilt Rust processes. Go and Swift support `binaries` or a trusted `dir`, demand start, idle retirement and `eager`. Kotlin is an application or device endpoint. See the [wire and platform matrix](../docs/design-cpp-transition-2026-12-31.en.md).
+- Instances are activated with `create_instance(group, id, parent, with)`, inspected with `status()`, called with `call_instance` and closed with `close_instance`. IDs are unique in the host. Templates stay dormant until activated. Each active copy has its own service labels and can use its parent's services. Closing a parent closes its subtree.
+- Local protocol 5 supports synchronous and asynchronous calls, callbacks, proxies and ten negotiated tagged values including Map and Set. Peers that negotiate `chunked` can transfer frames larger than 16 MiB. The default reassembly limit is 256 MiB. `RUTIS_MAX_TRANSFER` is a positive byte count. `Host::set_call_timeout` opts into an explicit deadline. `--shutdown-timeout` and `RUTIS_SHUTDOWN_TIMEOUT` take seconds and default to 10.
 - Native callers use `on`, `off` and `dispatch` for the shared event bus. `Context::effect` returns a copyable disposer. Explicit `Disposer::dispose()` waits for the shared cleanup result on the calling thread.
-- In `run`, plugins injecting `rutis/loader` can use `create`, `update`, `remove`, `set_disabled`, `set_inject`, `set_isolate`, `rename_module`, `move_to`, `reload` and `status`. Creation and movement accept an optional parent and position. Embedders opt into persistence with `enable_config_edits(true)`. `load_layers` combines read-only row layers with the editable project. Edits check the previous disk contents and all active copies before committing. Avoid unloading your own row on its call chain.
+- In `run`, plugins injecting `rutis/loader` can use `create`, `update`, `remove`, `set_disabled`, `set_inject`, `set_isolate`, `rename_module`, `move_to`, `batch`, `create_instance`, `close_instance`, `reload` and `status`. Creation and movement accept an optional parent and position. Embedders opt into persistence with `enable_config_edits(true)`. `load_layers` combines read-only row layers with the editable project. Edits check the previous disk contents and all active copies before committing. Avoid unloading your own row on its call chain.
 - Rejected candidates restore the surviving instances and their bindings. Successful updates replace affected instances. The transaction cannot undo side effects on files, networks or shared objects, or recover a process that has crashed. Runtime exit policies include `no`, `on-failure` and `exit`. Automatic restart requires unchanged plugin declarations.
-- Legacy Rust dylibs and Rust API compatibility, a separate control socket and type generation remain uncovered. The existing workspace and release pipeline are preserved.
+- Use `status`, `watch` and `call` with a running project. `types` generates contracts and `test` starts an isolated test host. The old Rust source API and native library ABI require migration. Existing releases retain their original kernel.
 
 See [regressions by guarantee](bench/guarantees.en.md) and [FTLC measurements](bench/framework.en.md).

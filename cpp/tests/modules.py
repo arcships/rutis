@@ -270,6 +270,7 @@ with tempfile.TemporaryDirectory(prefix="rutis cpp ") as folder:
     cfg = root/"rutis.json"
     assert len(json.loads(run("check", cfg, "--strict", "--json")))==3
     assert run("invoke", "welcome.read", "[]", cfg).strip()=="1"
+    cfg.write_text(json.dumps({**json.loads(cfg.read_text()), "observability":{"mode":"metrics"}}))
     live(root)
     cfg.write_text('{"rows":[{"id":"absent","name":"cpp:absent"}]}')
     assert run("check",cfg,ok=False).strip()=="rutis-host: missing C++ module: absent"

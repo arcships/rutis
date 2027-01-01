@@ -2,6 +2,8 @@
 
 [中文](design-cpp-core-2026-12-30.md)
 
+> Historical baseline. See the [current scope and acceptance tests](design-cpp-transition-2026-12-31.en.md) before using these results.
+
 **Status**　Draft, prototype implemented, 2026-12-30. **Issue**　[#1522](https://github.com/arcships/rutis/issues/1522), supported by #1523, #1524 and #1525 in [PR #1526](https://github.com/arcships/rutis/pull/1526).
 
 ## Decision

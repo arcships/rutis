@@ -110,6 +110,7 @@ void Host::Impl::detach(Session* s) {
         } else std::cerr << l.route << ": disconnected " << s->endpoint << " (" << s->fault << ")\n";
     }
     if (s->fault=="replaced by a new connection") s->channel().close_session(4002);
+    else if (l.config.custom) s->channel().close_session(s->fault.empty() ? 1000 : 4003);
     nodes.links.erase(s);
 }
 void Host::Impl::attach(net::Result result) {
@@ -168,6 +169,7 @@ void Host::Impl::attach(net::Result result) {
 }
 void Host::Impl::network() {
     if (project_state.changing || wire_state.pumping) return;
+    accept_channels();
     for (auto& [s,l] : nodes.links) {
         if (!s->fault.empty()) nodes.remote_dirty=true;
         for (auto& [entry,source] : l.catalog) if (source.runtime->session && !source.runtime->session->fault.empty()) {
@@ -231,6 +233,9 @@ void Host::Impl::sync_links() {
         // before a row holding this session can be retired.
         for (auto s : retired) detach(s);
     }
+    publish_links();
+}
+void Host::Impl::publish_links() {
     for (auto& [s,l] : nodes.links) if (s->fault.empty()) {
         try { publish_link(*s,l); }
         catch (const std::exception& e) { s->fault=e.what(); nodes.remote_dirty=true; }

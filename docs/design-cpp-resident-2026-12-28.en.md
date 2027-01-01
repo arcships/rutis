@@ -2,6 +2,8 @@
 
 [中文](design-cpp-resident-2026-12-28.md)
 
+> Historical experiment. To replay these steps, [restore the snapshot](../cpp/archive/README.en.md). See the [current scope](design-cpp-transition-2026-12-31.en.md) for the maintained features.
+
 Experimental implementation · [#1523](https://github.com/arcships/rutis/issues/1523)
 
 ## Problem and decision
@@ -26,7 +28,7 @@ resident: running
 
 ### Plugin authors and agents
 
-Change 2 to 3 in [transform.cpp](../cpp/resident/example/transform.cpp) and save. State starts at zero. eval reads and step stores its result. No controller is required.
+Change 2 to 3 in [transform.cpp](../cpp/archive/original/resident/example/transform.cpp) and save. State starts at zero. eval reads and step stores its result. No controller is required.
 
 ```cpp
 constexpr int transform(int x, int state) {
@@ -51,7 +53,7 @@ transform.cpp:5:15: error: static assertion failed
 rejected transform.cpp (running #3) compile-error
 ```
 
-Editing `const char* unavailable()` in [unavailable.cpp](../cpp/resident/example/unavailable.cpp) changes the actual missing-service diagnostic suffix. The shared version count is informational. Rejections go to stderr and leave row status intact. These examples assume version 3 is live.
+Editing `const char* unavailable()` in [unavailable.cpp](../cpp/archive/original/resident/example/unavailable.cpp) changes the actual missing-service diagnostic suffix. The shared version count is informational. Rejections go to stderr and leave row status intact. These examples assume version 3 is live.
 
 | Literal diagnostic | Remedy |
 | --- | --- |
@@ -72,6 +74,6 @@ Keep the ordinary executable. Releases, configuration, protocol 5 and SDKs stay 
 ## Rules and implementation
 
 - Watch only the two named files next to the selected configuration. Either may be absent on startup. The default transform returns x and the default diagnostic remains intact. Restart reads saved files and resets runtime state. Deleting or corrupting a file leaves its active version in place.
-- The [watcher](../cpp/resident/watch.cpp) uses Windows directory notifications, waits briefly for writes to settle, deduplicates by content and rescans once per second as a fallback. Files publish independently. A second read before commit discards a candidate superseded during compilation.
+- The [watcher](../cpp/archive/original/resident/watch.cpp) uses Windows directory notifications, waits briefly for writes to settle, deduplicates by content and rescans once per second as a fallback. Files publish independently. A second read before commit discards a candidate superseded during compilation.
 - [Embedded FTLC](../cpp/resident/compiler.cpp) compiles the changed self-contained file with a fixed signature. The owner waits synchronously. The service probe checks actual Host::call dispatch and the diagnostic probe checks absent.get. Ordinary C++ static assertions can check domain expectations. Failed checks restore the previous entry. Each native call pins its machine code. After a swap the old mapping is released when its last caller returns. Arbitrary ABIs, object layout migration, isolation and crash recovery remain unsupported.
-- [Black-box tests](../cpp/tests/resident.py) cover standalone use, exact diagnostics, saves and atomic replacement, state, recovery, restart and a Python consumer. The [benchmark](../cpp/bench/ftlc_iteration.py) times writing the file through receiving the verification result.
+- [Black-box tests](../cpp/archive/original/tests/resident.py) cover standalone use, exact diagnostics, saves and atomic replacement, state, recovery, restart and a Python consumer. The [benchmark](../cpp/archive/original/bench/ftlc_iteration.py) times writing the file through receiving the verification result.

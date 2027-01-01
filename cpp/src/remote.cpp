@@ -3,10 +3,20 @@
 #include "paths.hpp"
 #include <rutis/config.hpp>
 #include <algorithm>
+#include <charconv>
+#include <limits>
 #include <iostream>
 
 namespace rutis {
 namespace {
+uint64_t event_epoch(const std::string& id) {
+    auto dot=id.find('.');
+    if (!dot || dot==id.npos) return 0;
+    uint64_t epoch=0;
+    auto end=id.data()+dot;
+    auto parsed=std::from_chars(id.data(),end,epoch);
+    return parsed.ec==std::errc{} && parsed.ptr==end ? epoch : 0;
+}
 Json checked(const Json& schema,const Json& config) {
     auto result=check_config(schema.value("config",Json(nullptr)),config);
     if (!result.errors.empty()) throw std::runtime_error(result.errors.front());
@@ -16,10 +26,33 @@ std::string listener_key(const Listener& item) {
     return std::to_string(item.serial);
 }
 }
+void detail::Link::forget_events(Session& peer,std::vector<Listener>& listeners,uint64_t before) {
+    if (before<=floor) return;
+    floor=before;
+    std::erase_if(listeners,[&](auto& item) {
+        auto epoch=event_epoch(item.id);
+        return item.session==&peer && epoch && epoch<floor;
+    });
+}
+void detail::Link::offer_events(Session& peer,std::vector<Listener>& listeners,uint64_t epoch) {
+    if (epoch) {
+        shown=std::max(shown,epoch);
+        forget_events(peer,listeners,epoch);
+    } else if (shown) forget_events(peer,listeners,shown+(shown<std::numeric_limits<uint64_t>::max()));
+}
+bool detail::Link::accept_event(Session& peer,std::vector<Listener>& listeners,const std::string& id) {
+    auto epoch=event_epoch(id);
+    if (epoch && epoch<floor) return false;
+    if (epoch) forget_events(peer,listeners,epoch);
+    std::erase_if(listeners,[&](auto& item){return item.session==&peer && item.id==id;});
+    return true;
+}
 Service Host::Impl::imported_service(Session& peer,const std::string& name,Imported imp) {
-    auto check=[this,imp,&peer,name] {
-        auto& slot=nodes.links.at(&peer).imports.at(name);
-        if (!slot.target || slot.version!=imp.version || !peer.fault.empty())
+    auto check=[this,imp,key=&peer,name,epoch=nodes.links.at(&peer).index] {
+        auto link=nodes.links.find(key);
+        if (link==nodes.links.end() || link->second.index!=epoch) throw std::runtime_error("peer-gone: session replaced");
+        auto& slot=link->second.imports.at(name);
+        if (!slot.target || slot.version!=imp.version || !key->fault.empty())
             throw std::runtime_error("remote service withdrawn");
     };
     return {imp.shape,[this,imp,check](const std::string& m,const Json& args) {
@@ -39,7 +72,7 @@ void Host::Impl::plan_links(Desired& plan) {
     // A runtime only supplies descriptors after mounting. Unreachable
     // connections leave their rows pending without blocking local startup.
     auto add=[&](const std::string& id,const std::string& entry,const std::shared_ptr<Runtime>& rt,
-                 const Json& schema,const Json& config,Names extra,Labels labels,const Json& scope) {
+                 const Json& schema,const Json& config,Names extra,Labels labels,const Json& scope,const std::string& logical) {
         auto inject=schema.value("inject",Names{});
         inject.insert(extra.begin(),extra.end());
         auto shape=schema.value("provides",Json::object());
@@ -47,10 +80,13 @@ void Host::Impl::plan_links(Desired& plan) {
             auto& outer=plan.scopes.at(scope.at(scope.size()-1).at("id").text());
             labels.insert(outer.begin(),outer.end());
         }
-        Descriptor d{rt,entry,schema,scope,labels,inject,inject,id};
-        auto revision=Json::array({rt->version,entry,scope,schema}).dump();
+        Descriptor d{rt,entry,schema,scope,labels,inject,extra,logical};
+        auto revision=Json::array({rt->version,entry,scope,schema,extra}).dump();
         Plugin p{id,revision,inject,[this,d](Context ctx,const Json& value){apply(d,ctx,value);},
             checked(schema,config),schema.value("optional",Names{}),labels,shape,schema.value("announces",false)};
+        p.definition=logical;
+        p.plugin_name=entry;
+        p.scope=scope;
         bind_runtime(p,*rt,entry);
         validate(p);
         plan.connected.push_back(std::move(p));
@@ -65,7 +101,7 @@ void Host::Impl::plan_links(Desired& plan) {
                     l.schemas.emplace(spec.entry,std::move(schema));
                 }
                 add(spec.id,spec.entry,l.runtime,l.schemas.at(spec.entry),spec.row.value("config",Json(nullptr)),
-                    spec.row.value("inject",Names{}),spec.labels,spec.scope);
+                    spec.row.value("inject",Names{}),spec.labels,spec.scope,plan.placements.at(spec.id).row);
             } catch (const std::exception& e) {
                 if (&plan!=&project_state.current && core.diagnostics().contains(spec.id)) throw;
                 plan.remote_errors[spec.id]=e.what();
@@ -74,7 +110,7 @@ void Host::Impl::plan_links(Desired& plan) {
         for (auto& [key,h] : l.hosted) {
             if (!l.latest(h)) continue;
             if (!used.insert(h.id).second) throw std::runtime_error("duplicate hosted row");
-            add(h.id,h.source.entry,h.source.runtime,h.source.schema,h.config,{},{},Json::array());
+            add(h.id,h.source.entry,h.source.runtime,h.source.schema,h.config,h.extra,{},Json::array(),h.logical);
             plan.connected.back().revision+="#"+std::to_string(h.generation);
         }
         // Group publications by their provider. A conflict fails just this
@@ -142,9 +178,7 @@ Json Host::Impl::incoming(Session& s,const std::string& method,const Json& args)
             if (std::string(family)=="rows") {l.schemas.clear(); nodes.remote_dirty=true;}
             if (std::string(family)=="events") {
                 l.announced.clear();
-                std::erase_if(bus.listeners,[&](const Listener& e) {
-                    return e.session==&s && (!epoch || !e.id.starts_with(std::to_string(epoch)+"."));
-                });
+                l.offer_events(s,bus.listeners,epoch);
             }
         }
         l.families=std::move(families);
@@ -156,6 +190,9 @@ Json Host::Impl::incoming(Session& s,const std::string& method,const Json& args)
         auto name=info.at("name").text();
         valid(name);
         if (name.starts_with("rutis/")) throw std::runtime_error("reserved service");
+        if (method=="services.announce" && (project_state.imports==Publication::refuse ||
+            (project_state.imports==Publication::allow_list && !project_state.import_names.contains(name))))
+            throw std::runtime_error("service import refused: "+name);
         auto version=info.at("version").get<uint64_t>();
         auto& previous=l.imports[name];
         if (version<=previous.version) return nullptr;
@@ -202,6 +239,18 @@ Json Host::Impl::incoming(Session& s,const std::string& method,const Json& args)
     if (method=="events.call") return linked_event(s,args.at(0));
     if (method=="mount") return {{"services",Json::object()},{"features",{"rows.v2","hosts","leaf","scopes"}},{"plugins",nullptr}};
     if (method=="hosts.provide" || method=="hosts.withdraw" || method=="dispose" || method=="release") return nullptr;
+    // An asynchronous unload, service withdrawal or another peer's
+    // reconciliation can still be running when the next load arrives.
+    // Serialize those requests without replacing or replaying the call.
+    if (project_state.changing && (method=="rows.load" || method=="rows.update" || method=="rows.schema")) {
+        defer(s.deferred_work(args.dump().size(),[this,&s,index=l.index,method,args] {
+            auto link=nodes.links.find(&s);
+            if (link==nodes.links.end() || link->second.index!=index || !s.fault.empty())
+                throw std::runtime_error("connection ended before "+method);
+            return incoming(s,method,args);
+        }));
+        return nullptr;
+    }
     if (method=="rows.unload") {
         auto key=args.at(0).text();
         l.unloaded.insert(key);
@@ -243,7 +292,7 @@ Json Host::Impl::incoming(Session& s,const std::string& method,const Json& args)
             entry.front()=='/' || name.starts_with("rutis-host/") || !settings.contains(lang))
             throw std::runtime_error("plugin not in configured runtimes");
         if (l.catalog.size()>=128) throw std::runtime_error("remote catalog limit");
-        std::map<std::string,std::shared_ptr<Runtime>> candidates;
+        Candidates candidates;
         auto src=describe(name,"",settings.at(lang),project_state.current.file.parent_path(),lang,entry,
                           project_state.current.document.value("id","host"),true,candidates);
         l.catalog.emplace(name,std::move(src));
@@ -259,7 +308,14 @@ Json Host::Impl::incoming(Session& s,const std::string& method,const Json& args)
     auto logical=args.size()>6 && args.at(6).is_object() ? args.at(6).value("id",key.c_str()) : key;
     valid(logical);
     auto id=std::string("\1remote/")+std::to_string(l.index)+"/"+logical;
-    l.hosted.emplace(key,Hosted{id,name,source,config,++serial});
+    auto extra=args.size()>4 ? args.at(4).get<Names>() : Names{};
+    for (auto& service : extra) {
+        valid(service);
+        auto from_peer=l.imports.find(service);
+        if (!l.exported.contains(service) && (from_peer==l.imports.end() || !from_peer->second.target))
+            throw std::runtime_error("service not shared with this peer: "+service);
+    }
+    l.hosted.emplace(key,Hosted{id,name,source,config,++serial,false,extra,logical});
     try { commit_hosted(s); }
     catch (...) {
         l.hosted.erase(key);
@@ -311,8 +367,8 @@ void Host::Impl::publish_link(Session& s,Link& l) {
         auto services=core.publications();
         Names sent;
         for (auto& [name,p] : services) {
-            if (p.owner==builtin || name.starts_with("rutis/") || project_state.local_services.contains(name)) continue;
-            auto plugin=p.owner;
+            if (name.starts_with("rutis/") || project_state.local_services.contains(name)) continue;
+            auto plugin=p.owner==builtin ? std::string("host") : p.owner;
             Names via{project_state.current.document.value("id","host")};
             for (auto& [peer,other] : nodes.links) {
                 auto it=other.imports.find(name);
@@ -330,8 +386,14 @@ void Host::Impl::publish_link(Session& s,Link& l) {
             if (l.exported[name]==p.generation) continue;
             Json service=Json::object();
             for (auto& [method,kind] : p.methods.items())
-                service[method]=wire_state.refs.callback([this,name,method,g=p.generation](const Json& args) {
-                    return core.call_generation(name,g,method,args);
+                service[method]=wire_state.refs.peer_callback([this,name,method,g=p.generation](Session& from,const Json& args) {
+                    auto link=nodes.links.find(&from);
+                    if (link==nodes.links.end() || !from.fault.empty()) throw std::runtime_error("connection expired");
+                    auto who=std::make_shared<Caller>();
+                    who->endpoint=from.endpoint;
+                    who->owner=link->second.route;
+                    who->generation=link->second.index;
+                    return core.call_generation(name,g,method,args,who);
                 });
             Json record={{"name",name},{"plugin",plugin},{"version",++l.version},
                 {"service",service},{"shape",p.methods},{"via",via}};
@@ -354,7 +416,7 @@ void Host::Impl::publish_link(Session& s,Link& l) {
         auto id="1."+std::to_string(++l.listener_seq);
         auto owner=item.session && !item.connection ? &wire_state.live.at({item.session,item.row}) : nullptr;
         Json event={{"name",item.name},{"id",id},{"kind",item.kind},{"global",item.global},
-            {"plugin",item.plugin},{"prefix",false},{"prepend",item.prepend},
+            {"plugin",item.plugin},{"prefix",item.prefix},{"prepend",item.prepend},
             {"runtime",item.session ? item.session->endpoint : "host"},{"row",owner ? owner->definition : item.row}};
         s.notify("events.on",Json::array({event}));
         l.announced.emplace(key,id);

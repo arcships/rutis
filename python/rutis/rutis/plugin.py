@@ -152,6 +152,7 @@ class Plugin:
     name: str | None = None
     # Services it uses when they are there at start (`ctx.get`).
     optional: list = field(default_factory=list)
+    events: dict = field(default_factory=dict)
 
 
 def define_plugin(
@@ -162,6 +163,7 @@ def define_plugin(
     config: dict | None = None,
     name: str | None = None,
     optional: list | tuple = (),
+    events: dict | None = None,
 ) -> Plugin:
     """The plugin `apply(ctx, config)`. `inject`, `optional`, `provides`,
     `config`: as the module attributes above. `name`: what the event descriptors filters
@@ -171,7 +173,9 @@ def define_plugin(
         raise TypeError("a plugin name is a non-empty string")
     if isinstance(optional, str) or not all(isinstance(item, str) for item in optional):
         raise TypeError("optional must be a list of service names")
-    return Plugin(apply, list(inject), shapes(provides or {}), config, name=name, optional=list(optional))
+    if events is not None and not isinstance(events, dict):
+        raise TypeError("events must map event names to modes")
+    return Plugin(apply, list(inject), shapes(provides or {}), config, name=name, optional=list(optional), events=dict(events or {}))
 
 
 def shapes(provides: dict) -> dict:

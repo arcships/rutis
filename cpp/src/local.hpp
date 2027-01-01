@@ -1,5 +1,6 @@
 #pragma once
 #include "process.hpp"
+#include <atomic>
 #include "transport.hpp"
 
 namespace rutis {
@@ -9,5 +10,7 @@ struct LocalConnection {
     std::unique_ptr<Transport> channel;
 };
 std::string local_image_id();
-LocalConnection start_local(const RuntimeCommand& command);
+LocalConnection given_local(const std::string& address,size_t max_message);
+LocalConnection start_local(const RuntimeCommand& command,std::chrono::steady_clock::time_point deadline,
+                            const std::atomic_bool& stopping,size_t max_message);
 } // namespace rutis

@@ -2,9 +2,9 @@
 
 [English](packages.en.md)
 
-[Rust 插件指南](rust.md)介绍进程内 `rust-native` 和进程隔离 `rust` 两种包的创建、构建、发布和无工具链消费。Rust、C++ 和 Python 插件共用依赖解析、锁定、热更新与部署命令。
+[Rust 插件指南](rust.md)介绍进程内 `rust-native` 和进程隔离 `rust` 两种包的创建、构建、发布和无工具链消费。Rust、C++、Python、Node、Bun、Go 和 Swift 插件共用依赖解析、锁定、热更新与部署命令。
 
-解压 Windows SDK 后，在 PowerShell 中执行以下命令。工具只依赖 Python 3.12+ 标准库。先把 SDK 的路径保存为变量，这样即使进入新项目目录也能继续使用。源码仓库中使用 `cpp/rutis.ps1`，先用 `python -B cpp/build_ftlc.py --release` 构建。CMake 安装目录提供相同的入口，Unix 用 `./rutis`。可以设置 `RUTIS_HOST` 选择宿主文件。
+解压 Windows SDK 后，在 PowerShell 中执行以下命令。启动器依赖 Python 3.12+。额外工具取决于包来源和适配器。先把 SDK 的路径保存为变量，这样即使进入新项目目录也能继续使用。源码仓库中使用 `cpp/rutis.ps1`，先用 `python -B cpp/build_ftlc.py --release` 构建。CMake 安装目录提供相同的入口，Unix 用 `./rutis`。可以设置 `RUTIS_HOST` 选择宿主文件。
 
 ## 从新项目到独立部署
 
@@ -74,6 +74,42 @@ void plugin(rutis::Module& ctx) {
 ]
 ```
 
+## 多语言包
+
+用 `new NAME --kind LANG` 建独立包，在应用中用 `plugin NAME --lang LANG` 建本地插件。选择已启用对应适配器的宿主，并在目标机准备相应运行环境。
+
+| LANG | 作者端 | 消费端 |
+| --- | --- | --- |
+| cpp、py | C++ SDK 或 Python 3.12+ | 源码模块需要 FTLC 或 C++20 工具链，脚本需要 Python |
+| node、bun | JavaScript，使用 Node 和 npm 准备运行器 | 对应引擎和已锁定的运行器依赖 |
+| go、swift | 用 Go 或 Swift 及其 SDK 构建 | 对应平台的预编译程序和所需动态库 |
+| rust、rust-native | 用 Cargo 和 Rust SDK 构建 | 对应平台的程序或可信动态库，无需 Cargo |
+
+沿用上面的启动器和目录仓库，在新目录运行
+
+```powershell
+& $r setup
+& $r new market
+& $r -C market plugin counter
+& $r new goreader --kind go --uses counter
+& $r -C goreader build goreader
+& $r -C goreader publish
+& $r -C market add 'goreader@^1.0.0'
+& $r -C market install --frozen
+& $r -C market invoke goreader.read
+& $r -C market upgrade goreader
+```
+
+首次调用输出 `1`。这个 Go 示例可跳过 `setup`，该命令用于准备 JavaScript 运行器缓存。`build NAME --locked` 复用语言锁文件。需要更新依赖时先执行 `build NAME`。修改 Go、Swift 源码后旧二进制失效，发布前需重新构建。开发宿主监视本地程序的变化并按需构建。消费预编译包、修改 Python 或 C++ 插件都无需编译 Rust。可用 `RUTIS_GO_SDK` 或 `RUTIS_SWIFT_SDK` 指定其他 SDK 源码目录。见[安装后测试](tests/language_packages.py)。
+
+### 导入已有插件
+
+用 `add` 或 `upgrade` 指定确切来源。支持 `npm:NAME@1.0.0`、`pypi:NAME@1.0.0`、`go:DOMAIN/OWNER/APP@v1.0.0`、`../plugin.tgz`、相对路径的 wheel、包目录或 SDK 可执行文件。输入需要提供 Rutis 插件。Python 分发包需要声明 `rutis.plugins` 入口。普通库函数可通过专门的[内嵌适配器](embedded.md)暴露。
+
+首次解析按来源需要 npm、pip 或 Go。禁用 npm 脚本。远程 Python 包和依赖只接受 wheel。本地 Python 源码项目可能在临时副本里执行其构建后端，只使用可信输入。离线恢复要保存目录仓库的 `origins` 目录。`install --frozen` 检查目标平台、适用的 Python ABI 与快照摘要。归档缺失或变化会导致安装失败。Node 运行器需单独用 `setup` 准备。见[生态包](tests/ecosystem.py)和 [Go 模块测试](tests/go_packages.py)。
+
+旧应用使用 `installed.from` 时运行 `& $r -C old migrate ../converted`，选择原项目以外尚不存在的目录。确切版本可来自来源声明、package-lock.json 或 uv.lock，缺失的版本用可重复的 `--pin SOURCE@VERSION` 补充。冲突会报错。切换前核对 rutis.migration.json，在新目录运行 `verify`、`check` 并验证业务调用。保留原目录、旧宿主、依赖与独立的业务数据备份。见[切换步骤](../docs/design-cpp-transition-2026-12-31.md)。
+
 ## 包、模块与版本
 
 - 用 `new name --kind cpp`、`--kind py`、`--kind headers` 创建单插件包或头文件包。包名由小写字母开头，随后可用小写字母、数字和下划线。C++ 插件使用 name/plugin.cpp 和同目录头文件，Python 使用 name.py。头文件包用 include 目录，安装后可写 `#include <pkg/scale/step.hpp>`。compile_flags.txt 为编辑器提供 SDK 及包头文件路径。
@@ -84,7 +120,7 @@ void plugin(rutis::Module& ctx) {
 
 ## 升级失败与恢复
 
-在已有应用中执行 `rutis update`，或用 `add`、`install` 替换已锁定的依赖时，使用配套版本的 SDK 和宿主。升级会在临时项目中**实际执行可信插件的启动逻辑**，包括 C++、Python 和两种 Rust 插件。只复制可打包的项目源文件和依赖。探测需要的资源若只在原目录可用，或者监听端口已占用，升级可能被拒绝。安装器不执行包安装脚本，消费预编译的 Rust 包不调用 Cargo。
+在已有应用中执行 `rutis update`，或用 `add`、`install` 替换已锁定的依赖时，使用配套版本的 SDK 和宿主。升级会在临时项目中**实际执行可信插件的启动逻辑**，包括 C++、Python 和两种 Rust 插件。只复制可打包的项目源文件和依赖。探测需要的资源若只在原目录可用，或者监听端口已占用，升级可能被拒绝。Rutis 归档包不执行安装脚本，消费预编译的 Rust 包不调用 Cargo。
 
 - 没有运行中的宿主时，启动验证通过后才能提交。有多个使用同一 `rutis.json` 的本机 `rutis-host run` 或 `dev` 时，所有宿主都要接纳候选。项目内使用 `rutis.dev.json` 的开发宿主也参与。切换时请求可能短暂等待。每个宿主分别迁移自己的状态。
 - 任一宿主拒绝或提交前写入失败，命令返回非零，恢复原有绑定、依赖树、配置、清单和锁文件。项目里的用户文件不会被安装器替换。无需联网或重新下载旧包。直接编辑本地源码的内容仍由作者保留。
@@ -93,4 +129,4 @@ void plugin(rutis::Module& ctx) {
 
 ## 宿主扩展
 
-安装 CMake 开发库后，使用 `find_package(rutis CONFIG REQUIRED)` 和 `rutis::rutis`。在 `<rutis/extension.hpp>` 中，Extension 组合版本、运行时适配器、原生服务插件、事件监听器和本地服务。使用 `HostBuilder{}.add(extension).build()` 创建宿主。executor 方法可注入执行器，inspect 返回已启用的扩展。API 主版本不匹配、重复名字和重复运行时前缀会被拒绝。扩展是源码接口，和宿主使用同一套工具链构建，不承诺跨编译器二进制兼容。完整示例见仓库 cpp/examples/extension。
+安装 CMake 开发库后，使用 `find_package(rutis CONFIG REQUIRED)` 和 `rutis::host`。在 `<rutis/extension.hpp>` 中，Extension 组合版本、运行时适配器、原生服务插件、事件监听器和本地服务。使用 `HostBuilder{}.add(extension).build()` 创建宿主。executor 方法可注入执行器，inspect 返回已启用的扩展。API 主版本不匹配、重复名字和重复运行时前缀会被拒绝。扩展是源码接口，和宿主使用同一套工具链构建，不承诺跨编译器二进制兼容。完整示例见仓库 cpp/examples/extension。

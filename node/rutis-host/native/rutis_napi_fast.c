@@ -63,7 +63,7 @@ static int32_t napi_event_trampoline(
 ) {
     EventListener *ctx = (EventListener *)userdata;
     if (!ctx || !atomic_load(&ctx->active)) return RUTIS_FAST_NO_RESULT;
-    if (pthread_equal(pthread_self(), g_js_thread)) {
+    if (rutis_same_thread(rutis_current_thread(), g_js_thread)) {
         napi_env env = ctx->env;
         napi_handle_scope scope;
         if (napi_open_handle_scope(env, &scope) != napi_ok) return -1;
@@ -115,7 +115,7 @@ static int32_t napi_service_trampoline(
     RutisBytes *out_result
 ) {
     ServiceEntry *entry = (ServiceEntry *)userdata;
-    if (!entry || !pthread_equal(pthread_self(), g_js_thread)) return -1;
+    if (!entry || !rutis_same_thread(rutis_current_thread(), g_js_thread)) return -1;
     napi_env env = entry->env;
     napi_handle_scope scope;
     if (napi_open_handle_scope(env, &scope) != napi_ok) return -1;
@@ -288,8 +288,8 @@ napi_value fn_fast_emit(napi_env env, napi_callback_info info) {
 }
 
 napi_value fn_fast_service_register(napi_env env, napi_callback_info info) {
-    size_t argc = 3;
-    napi_value argv[3];
+    size_t argc = 4;
+    napi_value argv[4];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     uint64_t host = 0;
     char *name = NULL;
@@ -306,7 +306,12 @@ napi_value fn_fast_service_register(napi_env env, napi_callback_info info) {
     napi_create_reference(env, argv[2], 1, &entry->fn_ref);
 
     RutisError *err = NULL;
-    if (rutis_fast_service_register(host, name, napi_service_trampoline, entry, &err) != 0) {
+    char *methods = argc > 3 ? rutis_napi_get_utf8(env, argv[3]) : NULL;
+    int32_t rc = methods
+        ? rutis_fast_service_register_methods(host, name, methods, napi_service_trampoline, entry, &err)
+        : rutis_fast_service_register(host, name, napi_service_trampoline, entry, &err);
+    free(methods);
+    if (rc != 0) {
         napi_delete_reference(env, entry->fn_ref);
         free(entry->name);
         free(entry);

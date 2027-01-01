@@ -15,24 +15,27 @@ from host import ENV, HOST, ROOT, receive, request
 
 
 def registry():
-    original = ROOT / "docs/guarantees.en.md"
-    if not original.exists():
+    source = ROOT / "docs/guarantees.json"
+    if not source.exists():
         print("SKIP registry outside full checkout")
         return
-    expected = re.findall(r"^\| `([^`]+)` \|", original.read_text(encoding="utf-8"), re.M)
+    book = json.loads(source.read_bytes())
+    promises = book["core"] + book["sdk"]
+    original = (ROOT / "docs/guarantees.en.md").read_text(encoding="utf8")
+    expected = re.findall(r"^\| `([^`]+)` \|", original, re.M)
+    assert expected == [entry["id"] for entry in promises] and len(expected) == len(set(expected))
     for language in ["", ".en"]:
         path = ROOT / "cpp/bench" / f"guarantees{language}.md"
-        entries = {}
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.startswith("| `"):
-                continue
-            _, key, evidence, _, _ = line.split("|")
-            key = key.strip(" `")
-            assert key not in entries, key
-            entries[key] = evidence
-            link = re.fullmatch(r"\[.+?\]\((.+?)\) · `(.+?)`", evidence.strip())
-            assert link and link[2] in (path.parent / link[1]).read_text(encoding="utf-8"), key
-        assert list(entries) == expected, path
+        lines = [s for s in path.read_text(encoding="utf8").splitlines() if s.startswith("| `")]
+        for line, entry in zip(lines, promises, strict=True):
+            _, key, _, links, _, _ = line.split("|")
+            assert key.strip(" `") == entry["id"]
+            names = []
+            for name, target in re.findall(r"\[([^\]]+)\]\(([^)]+)\)", links):
+                resolved = (path.parent / target).resolve(strict=True)
+                assert resolved == (ROOT / book["suites"][name]["source"]).resolve()
+                names.append(name)
+            assert names == entry["tests"]
     print(f"{len(expected)} registry entries mapped including SDK timers, node links and remote leases")
 
 
@@ -149,7 +152,8 @@ def processes(w):
                        dict(runtimes={"py":{"restart":"exit"}}),dict(format=100)]:
             file.write_text(json.dumps({**data,**change}))
             request(b,"reload",ok=False)
-            assert request(b,"status")==second
+            retained=request(b,"status")
+            assert retained.pop("last_reload")["retained"] and retained==second
         file.write_text(json.dumps(data))
         assert request(b,"call",target="probe.pid")==other
     gone(other)
@@ -157,11 +161,14 @@ def processes(w):
     with running(w,"dev") as (p, initial):
         source.write_text("syntax error here")
         request(p,"reload",refresh=["probe"],ok=False)
-        assert request(p,"status")==initial
+        retained=request(p,"status")
+        diagnostic=retained.pop("last_reload")
+        assert diagnostic["kind"]=="ApplyFailed" and diagnostic["refresh"]==["probe"] and retained==initial
         assert request(p,"call",target="probe.value")==123
         source.write_text(PLUGIN.replace("return 123","return 456"))
         request(p,"reload",refresh=["probe"])
         assert request(p,"call",target="probe.value")==456
+        assert "last_reload" not in request(p,"status")
     data["rows"][0]["config"]=1.0
     file.write_text(json.dumps(data))
     with running(w,"run","--shutdown-timeout=0.15") as (p, initial):

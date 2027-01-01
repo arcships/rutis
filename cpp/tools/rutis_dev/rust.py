@@ -18,8 +18,15 @@ PROGRAM = "plugin.exe" if os.name == "nt" else "plugin"
 
 
 def target():
-    system = {"darwin": "macos"}.get(platform.system().lower(), platform.system().lower())
-    cpu = platform.machine().lower()
+    if os.name=="nt":
+        # platform.uname() can fall back to starting cmd.exe /c ver when
+        # WMI is busy. Match the consumer architecture without a subprocess.
+        import sysconfig
+        build=sysconfig.get_platform().lower()
+        cpu={"win32":"x86","win-amd64":"x86_64","win-arm64":"aarch64"}.get(build,build)
+        return "windows/"+cpu
+    system = {"darwin":"macos"}.get(sys.platform,sys.platform)
+    cpu = os.uname().machine.lower()
     cpu = {"amd64": "x86_64", "arm64": "aarch64"}.get(cpu, cpu)
     if system == "linux":
         cpu += "-musl" if platform.libc_ver()[0] == "musl" or (
@@ -43,7 +50,7 @@ def binary_file(key):
 def template(name, uses=None, listen=None, *, native=False):
     sdk = HOME/"rust-sdk"
     files = {}
-    for path in ("src/lib.rs", "src/native.rs", "src/wire.rs", "Cargo.toml", "LICENSE"):
+    for path in ("src/lib.rs", "src/native.rs", "src/wire.rs", "src/argument.rs", "src/timers.rs", "Cargo.toml", "LICENSE"):
         files[f"{name}/sdk/{path}"] = (sdk/path).read_bytes()
     files[f"{name}/Cargo.toml"] = f'''[package]
 name = "rutis-{name}"
@@ -231,6 +238,30 @@ def validate(name, info, binary, kind, runtime=None):
             or not isinstance(plugins[name], dict) or not isinstance(plugins[name].get("provides"), dict)
             or not re.fullmatch(r"[0-9a-f]{64}", str(info.get("cargoLockSha256","")))):
         raise Error(f"{name}: incompatible Rust manifest")
+    # SDK 1.0 manifests predate feature negotiation. Keep that sync-only
+    # profile readable and reject any unsatisfied claim before activation.
+    capabilities=info.get("capabilities",[])
+    needs=info.get("requires",[])
+    for values in (capabilities,needs):
+        if (not isinstance(values,list) or any(not isinstance(v,str) or not v for v in values)
+                or len(values)!=len(set(values))):
+            raise Error(f"{name}: invalid Rust capability list")
+    required=set(needs)
+    for methods in plugins[name]["provides"].values():
+        if not isinstance(methods,dict) or any(v not in ("sync","async") for v in methods.values()):
+            raise Error(f"{name}: invalid Rust method declaration")
+        if "async" in methods.values():
+            required.add("async")
+    if kind=="rust-native":
+        # A forged advertisement cannot change the C++ module ABI.
+        native={"dependencies","optional","sync","events","waterfall","cancellation","state-migration"}
+        missing=required-native
+        if missing:
+            feature=sorted(missing)[0]
+            raise Error(f"{name}: {feature}: unsupported by native Rust ABI 1, publish as a Rust process plugin")
+    missing=required-set(capabilities)
+    if missing:
+        raise Error(f"{name}: missing Rust capability {sorted(missing)[0]}")
     if not binary or hashlib.sha256(binary).hexdigest() != info.get("binarySha256"):
         raise Error(f"{name}: Rust binary digest mismatch")
     if dynamic_std(kind):
