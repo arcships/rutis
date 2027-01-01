@@ -19,6 +19,7 @@ def change(path,before,after):
 class Project:
     def __init__(self,root,opts):
         self.tool=opts.tool.resolve()
+        self.consumer_bin=root/"consumer-bin"
         self.env=dict(os.environ,RUTIS_REGISTRY=str(root/"registry"),RUTIS_CACHE=str(root/"cache"),
                       PYTHONUTF8="1",PYTHONDONTWRITEBYTECODE="1",GOWORK="off")
         for key in ("PYTHONPATH","RUTIS_PYTHON_PATH","RUTIS_HOST","RUTIS_NODE_RUNTIME","RUTIS_BUN_RUNTIME",
@@ -40,6 +41,16 @@ class Project:
         compilers=("cargo","rustc","go","swift","swiftc")
         path=[d for d in self.env["PATH"].split(os.pathsep) if d and
               not any(shutil.which(cc,path=d) for cc in compilers)]
+        if os.name=="posix":
+            # Linux packages can put Go and binutils together in /usr/bin.
+            # Darwin ships both swiftc and the C++ driver there. Restore only
+            # required commands, never the directory with the excluded SDKs.
+            self.consumer_bin.mkdir(exist_ok=True)
+            for tool in ("c++","g++","clang++","clang","cc","as","ld","ar","xcrun","node","bun","python3","sh"):
+                exe=shutil.which(tool,path=self.env["PATH"])
+                if exe and not shutil.which(tool,path=os.pathsep.join(path)):
+                    (self.consumer_bin/tool).symlink_to(os.path.abspath(exe))
+            path.append(str(self.consumer_bin))
         self.env["PATH"]=os.pathsep.join(path)
         self.env.update(GOPROXY="off",CARGO_NET_OFFLINE="true",PIP_NO_INDEX="1")
         for key in ("SWIFT_TOOLCHAIN","SWIFT_DRIVER_SWIFT_FRONTEND_EXEC","RUSTUP_HOME","CARGO_HOME","GOROOT"):

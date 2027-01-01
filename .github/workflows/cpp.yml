@@ -113,7 +113,8 @@ jobs:
           node-version: "22"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go/rutis/go.mod
+          # Delve 1.28 requires Go >=1.26. Keep the SDK minimum on Unix.
+          go-version: ${{ runner.os == 'Windows' && '1.27.4' || '1.24.x' }}
           cache-dependency-path: go/rutis/go.sum
       - run: python -m pip install "websockets>=15,<17" "psutil>=6,<8" "pyyaml>=6,<7"
       - run: npm ci --prefix node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund

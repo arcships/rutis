@@ -180,7 +180,7 @@ struct World {
             }
             // The owner has not pumped either inbound dispatch until both
             // synchronous emitters hold their respective Node event loops.
-            if (host->inspect().at("resources").at("wire_calls").get<size_t>()!=calls.size())
+            if (host->inspect().at("resources").at("wire_calls").get<uint64_t>()!=calls.size())
                 throw std::runtime_error("both emitters must be in flight");
             auto by=Clock::now()+5s;
             for (auto& call : calls) while (!call->done.load()) {

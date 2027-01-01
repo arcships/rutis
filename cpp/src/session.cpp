@@ -551,6 +551,18 @@ void Session::consume(const Json& frame) {
         throw std::runtime_error("invalid invocation identity");
     received_ = number;
     active_.insert(id);
+    invoke_incoming(frame,id);
+    // Filters and listener entry acknowledgements can re-enter receive().
+    // Finish starting this session's emit before starting the next one.
+    while (!starting_emit_ && !queued_emits_.empty() && fault.empty()) {
+        auto next=std::move(queued_emits_.front());
+        queued_emits_.pop_front();
+        queued_bytes_-=next.bytes;
+        auto key=text(next.frame,"id");
+        if (active_.contains(key)) invoke_incoming(next.frame,key,&next.args);
+    }
+}
+void Session::invoke_incoming(const Json& frame,const std::string& id,const Json* decoded) {
     if (frame.value("sync",false) && frame.value("awaited",true)) sync_waits_.insert(tag_+id);
     Json reply;
     try {
@@ -562,11 +574,32 @@ void Session::consume(const Json& frame) {
         Incoming call{*this,id,parent,{},&frame};
         struct Restore { Incoming* old; ~Restore(){inbound=old;} } restore{inbound};
         inbound=&call;
-        auto result = op=="invoke"
-            ? dispatch_(text(frame,"target"), text(frame,"method"), refs_.decode(*this,frame.at("args")))
-            : refs_.forward(*this,frame);
+        bool invoke=frame.at("op")=="invoke";
+        bool event=invoke && frame.at("target")=="" && frame.at("method")=="events.dispatch";
+        Json result;
+        if (invoke) {
+            Json local;
+            if (!decoded) {
+                local=refs_.decode(*this,frame.at("args"));
+                decoded=&local;
+            }
+            // Never hold an awaited callback or a control frame behind the
+            // dispatch that needs its reply. Retain imports until delivery.
+            bool emit=event && detached && decoded->at(0).at("mode")=="emit";
+            if (emit && starting_emit_) {
+                size_t bytes=frame.dump().size();
+                if (queued_emits_.size()>=4096 || bytes>32u*1024*1024-queued_bytes_)
+                    throw std::runtime_error("event dispatch backlog");
+                queued_emits_.push_back({frame,std::move(local),bytes});
+                queued_bytes_+=bytes;
+                return;
+            }
+            struct Reset { bool& flag; bool old; ~Reset(){flag=old;} } reset{starting_emit_,starting_emit_};
+            if (emit) starting_emit_=true;
+            result=dispatch_(text(frame,"target"),text(frame,"method"),*decoded);
+        } else result=refs_.forward(*this,frame);
         if (deferred_.contains(id)) return;
-        bool none=result.is_null() && op=="invoke" && frame.at("target")=="" && frame.at("method")=="events.dispatch";
+        bool none=result.is_null() && event;
         reply = {{"op","return"}, {"id",id}, {"value",none ? Json{{"type","undefined"}} : refs_.encode(*this,result)}};
     } catch (const RemoteError& e) {
         reply = {{"op","throw"}, {"id",id}, {"error",e.error}};

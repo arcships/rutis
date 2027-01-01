@@ -86,6 +86,35 @@ void backpressure() {
     expect(accepted==1 && !live.pending() && io.output.size()==4 && io.output.back().at("id")=="app:3",
            "late delivery or missing reply");
 }
+void emit_order() {
+    Pipe io;
+    References refs;
+    std::vector<int> started;
+    Session live(io,"app","host",4,refs,[&](auto&,const std::string& method,const Json& args) -> Json {
+        if (method=="probe") {started.push_back(0);return nullptr;}
+        int n=args.at(0).at("n").get<int>();
+        // A filter or listener acknowledgement pumps the same session. Later
+        // emits must wait for this one's last listener, but ordinary RPCs run.
+        if (n==1) while (io.ready()) live.receive();
+        started.push_back(n);
+        if (n==2) throw std::runtime_error("failed filter");
+        return nullptr;
+    },{},peer("app"));
+    for (int n=1;n<=5;++n) {
+        Json payload={{"mode","emit"},{"n",n}};
+        Json request={{"op","invoke"},{"id","app:"+std::to_string(n)},{"target",""},{"path",Json::array()},
+                      {"method",n==5?"probe":"events.dispatch"},{"awaited",false},
+                      {"args",refs.encode(live,Json::array({payload}))}};
+        io.input.push_back(request.dump());
+    }
+    io.input.push_back(R"({"op":"cancel","id":"app:3"})");
+    live.receive();
+    expect(live.fault.empty(),live.fault);
+    expect(started==std::vector<int>{0,1,2,4},"reentrant emit order or cancellation");
+    expect(!live.pending() && io.output.size()==5 && io.output[1].at("op")=="ack" &&
+           io.output[3].at("op")=="throw" && io.output.back().at("value").at("type")=="undefined",
+           "missing or incorrect emit response");
+}
 void transfer() {
     Pipe a,b,c;
     References r;
@@ -155,6 +184,7 @@ int main() {
     try {
         scalars();
         backpressure();
+        emit_order();
         transfer();
         std::cout<<"PASS protocol tags, caps, precision, depth, no double revoke or leaked imports\n";
     } catch (const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}

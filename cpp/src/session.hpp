@@ -1,6 +1,7 @@
 #pragma once
 
 #include <rutis/core.hpp>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <atomic>
@@ -159,6 +160,11 @@ private:
     Json wait_for(const std::string& id,std::chrono::steady_clock::time_point deadline);
     std::map<std::string,std::chrono::steady_clock::time_point> parallel_;
     void consume(const Json& frame);
+    void invoke_incoming(const Json& frame,const std::string& id,const Json* decoded=nullptr);
+    struct QueuedEmit { Json frame,args; size_t bytes; };
+    std::deque<QueuedEmit> queued_emits_;
+    size_t queued_bytes_=0;
+    bool starting_emit_=false;
     void send(const Json& frame);
     void accept(std::string line);
     uint64_t max_transfer_=256*1024*1024, transfers_=0, chunk_index_=0;
