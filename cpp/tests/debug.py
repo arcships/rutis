@@ -13,7 +13,7 @@ import time
 
 from host import ROOT, ENV, HOST, receive, request
 from reload import write
-from signals import Process
+from signals import Process, options as signal_options, signal_group
 
 PY='''
 import os
@@ -98,7 +98,7 @@ def live(work,stdio=True,**options):
     with log.open("wb") as err:
         p=sp.Popen([HOST,"dev",work,"--debug",*(["--stdio","--wait-ready"] if stdio else [])],
                    cwd=work,env=env,stdin=sp.PIPE,stdout=sp.PIPE if stdio else err,stderr=err,
-                   text=True,encoding="utf8")
+                   text=True,encoding="utf8",**({} if stdio else signal_options()))
     try:
         if stdio:
             ready=receive(p)
@@ -142,8 +142,16 @@ def py(work):
         with Process(pid) as old:
             write(work/"app.py",PY.replace('cfg["base"]+1','cfg["base"]+2'))
             until(lambda:"reloaded" in log())
-            assert call("value")==43 and call("pid")!=pid
+            assert call("value")==43
+            replacement=call("pid")
+            assert replacement!=pid
             assert old.exited()
+        # pdb owns stdin. Stop the private host group normally and wait for
+        # the replacement to release its inherited log before removing work.
+        with Process(replacement) as current:
+            signal_group(p,"terminate",[replacement])
+            assert p.wait(timeout=18)==0,log()
+            assert current.exited(),"reloaded Python runtime survived shutdown"
     print("PASS Python project discovery, rutis.dev.json, pdb score=41, resume=42, source reload=43",flush=True)
 
 
