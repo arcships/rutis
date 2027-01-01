@@ -84,7 +84,7 @@ Session::~Session() {
 std::string Session::hello(const std::string& local) {
     Json hello = {{"op","hello"}, {"endpoint",local}, {"version",5},
                   {"implementation", {{"name","rutis-cpp"}, {"version","0.26.0-experimental"}}},
-                  {"capabilities", {"node","plugins","reentrant-sync","sync-stack","chunked","value-instant","value-date",
+                  {"capabilities", {"node","plugins","reentrant-sync","sync-stack","chunked","settled-invoke","value-instant","value-date",
                    "value-time","value-datetime","value-uuid","value-decimal","value-bigint","value-bytes","value-map","value-set"}}};
     return hello.dump();
 }
@@ -243,8 +243,12 @@ Json Session::begin_event(const Json& call) {
     auto id=local_+":"+std::to_string(++sequence_);
     auto path=chain;
     for (auto& origin : path) if (origin.starts_with(tag_)) origin.erase(0,tag_.size());
-    send({{"op","invoke"},{"id",id},{"path",path},{"target",""},{"method","events.call"},
-          {"args",refs_.encode(*this,Json::array({call}))}});
+    Json frame={{"op","invoke"},{"id",id},{"path",path},{"target",""},{"method","events.call"},
+                {"args",refs_.encode(*this,Json::array({call}))}};
+    // SESS-92: attach cancellation to the running listener itself. Otherwise
+    // it can arrive between receiving the future and starting its await.
+    if (supports("settled-invoke")) frame["settled"]=true;
+    send(frame);
     pending_.emplace(id,nullptr);
     parallel_[id]=timeout_.count() ? Clock::now()+timeout_ : budget;
     return id;
@@ -575,6 +579,10 @@ void Session::invoke_incoming(const Json& frame,const std::string& id,const Json
         struct Restore { Incoming* old; ~Restore(){inbound=old;} } restore{inbound};
         inbound=&call;
         bool invoke=frame.at("op")=="invoke";
+        // Host dispatch and forwarded calls already resolve async results.
+        if (frame.contains("settled") && (!supports("settled-invoke") ||
+            (!invoke && frame.at("op")!="call") || !frame.at("settled").is_bool() || synchronous))
+            throw std::runtime_error("invalid settled request");
         bool event=invoke && frame.at("target")=="" && frame.at("method")=="events.dispatch";
         Json result;
         if (invoke) {

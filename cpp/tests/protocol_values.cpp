@@ -115,6 +115,37 @@ void emit_order() {
            io.output[3].at("op")=="throw" && io.output.back().at("value").at("type")=="undefined",
            "missing or incorrect emit response");
 }
+void cancel_parallel(bool settled) {
+    Pipe caller,listener;
+    References refs;
+    Session* emitter=nullptr;
+    Session target(listener,"listener","host",2,refs,{},[&](Millis){
+        if (listener.ready()) target.receive();
+        else emitter->receive();
+    },peer("listener",settled));
+    target.set_timeout(std::chrono::milliseconds(500));
+    Session source(caller,"app","host",1,refs,[&](auto&,auto&,auto&) -> Json {
+        auto ticket=target.begin_event({{"name","sample"},{"mode","parallel"}});
+        if (!settled) listener.input.push_back(Json{{"op","return"},{"id",ticket},{"value",ref(9,"future")}}.dump());
+        target.finish_parallel(ticket);
+        return nullptr;
+    },{},peer("app"));
+    emitter=&source;
+    caller.input.push_back(R"({"op":"invoke","id":"app:1","target":"","method":"dispatch","path":[],"args":{"type":"data","value":[]}})");
+    caller.input.push_back(R"({"op":"cancel","id":"app:1"})");
+    source.receive();
+    expect(source.fault.empty() && target.fault.empty(),"cancel faulted peer");
+    expect(caller.output.size()==1 && caller.output.front().at("op")=="ack","duplicate cancellation");
+    auto& sent=listener.output;
+    expect(sent.size()==(settled?2u:4u),"parallel cancellation frame count");
+    expect(settled ? sent[0].at("settled")==true : !sent[0].contains("settled"),"settled negotiation");
+    if (!settled) expect(sent[1].at("op")=="await" && sent[3].at("op")=="release","future fallback");
+    auto& cancel=sent[settled?1:2];
+    expect(cancel.at("op")=="cancel" && cancel.at("id")==sent[settled?0:1].at("id"),"wrong cancel target");
+    listener.input.push_back(Json{{"op","ack"},{"id",cancel.at("id")}}.dump());
+    target.receive();
+    expect(target.fault.empty() && !target.pending() && !source.pending(),"cancel left outstanding calls");
+}
 void transfer() {
     Pipe a,b,c;
     References r;
@@ -185,6 +216,8 @@ int main() {
         scalars();
         backpressure();
         emit_order();
+        cancel_parallel(true);
+        cancel_parallel(false);
         transfer();
         std::cout<<"PASS protocol tags, caps, precision, depth, no double revoke or leaked imports\n";
     } catch (const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
