@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import subprocess as sp
 import sys
@@ -13,7 +14,7 @@ import time
 
 from host import ROOT, ENV, HOST, receive, request
 from reload import write
-from signals import Process, options as signal_options, signal_group
+from signals import Process
 
 PY='''
 import os
@@ -94,11 +95,12 @@ def live(work,stdio=True,**options):
              RUTIS_BUN_RUNTIME=str(ROOT/"bun/rutis-bun"),**options)
     env.pop("PYTHONBREAKPOINT",None)
     log=work/"debug.log"
+    group=sp.CREATE_NEW_PROCESS_GROUP if os.name=="nt" and not stdio else 0
     def output(): return log.read_text(errors="replace")
     with log.open("wb") as err:
         p=sp.Popen([HOST,"dev",work,"--debug",*(["--stdio","--wait-ready"] if stdio else [])],
                    cwd=work,env=env,stdin=sp.PIPE,stdout=sp.PIPE if stdio else err,stderr=err,
-                   text=True,encoding="utf8",**({} if stdio else signal_options()))
+                   text=True,encoding="utf8",creationflags=group)
     try:
         if stdio:
             ready=receive(p)
@@ -146,10 +148,10 @@ def py(work):
             replacement=call("pid")
             assert replacement!=pid
             assert old.exited()
-        # pdb owns stdin. Stop the private host group normally and wait for
-        # the replacement to release its inherited log before removing work.
+        # pdb owns stdin. Signal the host only: broadcasting Ctrl+Break to
+        # the console would also kill Python before the host could drain it.
         with Process(replacement) as current:
-            signal_group(p,"terminate",[replacement])
+            p.send_signal(signal.CTRL_BREAK_EVENT if os.name=="nt" else signal.SIGTERM)
             assert p.wait(timeout=18)==0,log()
             assert current.exited(),"reloaded Python runtime survived shutdown"
     print("PASS Python project discovery, rutis.dev.json, pdb score=41, resume=42, source reload=43",flush=True)
