@@ -46,8 +46,9 @@ class LauncherTerms {
         long limit=::sysconf(_SC_OPEN_MAX);
         if (limit<0) limit=65536;
         sigset_t blocked,old;
-        ::sigemptyset(&blocked);
-        for (int sig : {SIGTERM,SIGUSR1,SIGINT,SIGHUP}) ::sigaddset(&blocked,sig);
+        // Darwin's signal.h provides these set operations as macros.
+        sigemptyset(&blocked);
+        for (int sig : {SIGTERM,SIGUSR1,SIGINT,SIGHUP}) sigaddset(&blocked,sig);
         if (::sigprocmask(SIG_BLOCK,&blocked,&old)) {
             ::close(pipefd[0]);
             throw std::runtime_error("cannot block launcher signals");
@@ -64,7 +65,7 @@ class LauncherTerms {
             ::signal(SIGINT,SIG_IGN);
             ::signal(SIGHUP,SIG_IGN);
             ::signal(SIGTERM,SIG_DFL);
-            ::sigdelset(&old,SIGTERM);
+            sigdelset(&old,SIGTERM);
             ::sigprocmask(SIG_SETMASK,&old,nullptr);
             char unused;
             while (::read(0,&unused,1)<0 && errno==EINTR) {}
