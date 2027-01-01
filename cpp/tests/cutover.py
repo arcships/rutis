@@ -88,7 +88,11 @@ def running(program, cwd, env, name, evidence, *, legacy=False):
                     signal_group(child, "interrupt", [p.pid for p in children])
                 else:
                     request(child, "shutdown")
-                assert child.wait(15) == 0, log.read_text(errors="replace")[-500:]
+                try:
+                    status = child.wait(15)
+                except sp.TimeoutExpired as error:
+                    raise AssertionError((name, "shutdown timed out", log.read_text(errors="replace")[-1200:])) from error
+                assert status == 0, (name, status, log.read_text(errors="replace")[-1200:])
                 _, alive = psutil.wait_procs(children, timeout=5)
                 assert not alive, alive
                 records = [json.loads(line) for line in path.read_bytes().splitlines()]
@@ -209,6 +213,15 @@ def exercise(root, opts):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("enable assertions")
+    if os.name == "nt":
+        # A CI launcher can mark Ctrl-C ignored. That flag is inherited
+        # even by the legacy host's private console. Reset it in this test
+        # process before spawning the host. Ctrl-Break also terminates the
+        # plugin processes before they can acknowledge their cleanups.
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        if not kernel.SetConsoleCtrlHandler(None, False):
+            raise ctypes.WinError(ctypes.get_last_error())
     parser = argparse.ArgumentParser()
     parser.add_argument("host", type=Path)
     parser.add_argument("--tool", type=Path, default=HOST.parent.parent / "tools/rutis.py")
