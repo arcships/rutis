@@ -2,6 +2,7 @@
 #include "paths.hpp"
 #include "native.hpp"
 #include "reload.hpp"
+#include <algorithm>
 #include <iostream>
 
 namespace rutis {
@@ -16,6 +17,29 @@ std::string state(State s) {
         case State::disposed: return "stopped";
     }
     throw std::logic_error("invalid row state");
+}
+// Keep the most recent unresolved attempt per live source, plus the project
+// read. Repairing one file must not hide another file still serving old code.
+void ProjectState::retire_failures(const Names& refreshed, bool project_read) {
+    for (auto& report : reload_failures) {
+        auto& versions=report.at("active_versions").items();
+        std::erase_if(versions,[&](const auto& item) {
+            auto it=current.sources.find(item.first);
+            return refreshed.contains(item.first) || it==current.sources.end() ||
+                   Json(it->second.runtime->version)!=item.second;
+        });
+    }
+    std::erase_if(reload_failures,[&](const Json& report) {
+        return report.at("refresh").empty() ? project_read : report.at("active_versions").empty();
+    });
+}
+void ProjectState::reload_status(Json& status) const {
+    if (!reload_failures.empty()) status["last_reload"]=reload_failures.back();
+    if (reload_failures.size()>1) {
+        Json failures=Json::array();
+        for (auto& item : reload_failures) failures.push_back(item);
+        status["reload_failures"]=std::move(failures);
+    }
 }
 } // namespace detail
 Host::Impl::Impl(std::vector<Plugin> plugins, RuntimeRegistry adapters,std::shared_ptr<Executor> executor)
@@ -217,21 +241,7 @@ void Host::Impl::reload(const fs::path& file,const Names& refresh,const char* or
     try {
         auto next=read_next();
         update(file,refresh,next,false,accept,&phase);
-        // Re-reading unchanged configuration does not repair a bad module
-        // still on disk. Clear its diagnostic only after a fresh load or removal.
-        const auto& last=project_state.last_reload;
-        bool stale=false;
-        if (!last.is_null()) {
-            auto& modules=project_state.current.sources;
-            auto& versions=last.at("active_versions");
-            for (auto& [id,version] : versions.items()) {
-                auto it=modules.find(id);
-                if (!refresh.contains(id) && it!=modules.end() && Json(it->second.runtime->version)==version)
-                    stale=true;
-            }
-            if (last.at("refresh").empty() && std::string_view(origin)=="module") stale=true;
-        }
-        if (!stale) project_state.last_reload=nullptr;
+        project_state.retire_failures(refresh,std::string_view(origin)!="module");
     } catch (const std::exception& e) {
         auto& project=project_state;
         if (!project.current.file.empty()) {
@@ -244,8 +254,9 @@ void Host::Impl::reload(const fs::path& file,const Names& refresh,const char* or
                 if (it!=project.current.sources.end()) versions[id]=it->second.runtime->version;
             }
             if (message.starts_with("RollbackFailed")) phase="rollback";
-            project.last_reload={{"kind",kind},{"phase",phase},{"origin",origin},{"error",message},
-                {"refresh",refresh},{"retained",true},{"active_versions",std::move(versions)}};
+            project.retire_failures(refresh,refresh.empty());
+            project.reload_failures.push_back(Json{{"kind",kind},{"phase",phase},{"origin",origin},{"error",message},
+                {"refresh",refresh},{"retained",true},{"active_versions",std::move(versions)}});
         }
         throw;
     }
@@ -358,7 +369,7 @@ Json Host::status() const {
             {"connections",impl_->nodes.connections(impl_->project_state.current)},{"listeners",ports},
             {"instances",impl_->project_state.current.instances},{"calls",impl_->project_state.counts}};
     if (!impl_->project_state.current.warnings.empty()) result["warnings"]=impl_->project_state.current.warnings;
-    if (!impl_->project_state.last_reload.is_null()) result["last_reload"]=impl_->project_state.last_reload;
+    impl_->project_state.reload_status(result);
     return result;
 }
 } // namespace rutis

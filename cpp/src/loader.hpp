@@ -228,7 +228,10 @@ struct ProjectState {
     std::vector<fs::path> layers;
     Json memory_layers=Json::array();
     bool memory=false;
-    Json counts = Json::object(), last_reload = nullptr;
+    Json counts = Json::object();
+    std::vector<Json> reload_failures;
+    void retire_failures(const Names& refreshed, bool project_read);
+    void reload_status(Json& status) const;
     Host::Evaluator evaluator;
     Desired* staging = nullptr;
     bool editing = false, changing = false;
@@ -240,7 +243,7 @@ struct ProjectState {
         memory_layers=Json::array();
         memory=false;
         counts=Json::object();
-        last_reload=nullptr;
+        reload_failures.clear();
     }
 };
 struct CustomLink;

@@ -22,9 +22,13 @@ def frames(root,mode):
         else:
             assert request(p,"status")["rows"]["a"]["state"]=="failed"
         assert request(p,"call",target="probe.calls")==["b1"]
+        request(p,"call",target="probe.late")
+        released=request(p,"call",target="probe.released")
+        assert sorted(released)==["old-announced","old-declared"],released
+        assert request(p,"call",target="probe.calls")==["b1"]
         counts=request(p,"inspect")["resources"]
         assert counts["listeners"]==1 and counts["wire_rows"]==1 and counts["slots"]==1,counts
-        assert counts["leases"]==0 and counts["pending_failures"]==0,counts
+        assert counts["leases"]==counts["pending_failures"]==counts["releases"]==0,counts
     lines=(root/"frames").read_text().splitlines()
     if mode=="hung":
         assert lines[0].startswith("started ") and lines[1]=="cancel "+lines[0].split()[1],lines

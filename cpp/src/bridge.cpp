@@ -21,7 +21,6 @@ void Host::Impl::service(Session& session, const Json& args) {
         if (!args.at(1).is_null() && !owner.declared.contains(name) &&
             (policy.undeclared==Publication::refuse ||
              (policy.undeclared==Publication::allow_list && !policy.allow.contains(name)))) {
-            wire_state.releases.emplace_back(&session,args.at(1).text());
             auto message=name+" is provided by row "+owner.ctx.id()+" without declaring it; ";
             if (policy.undeclared==Publication::refuse)
                 message+="the host does not let a runtime publish names it does not declare";
@@ -82,7 +81,6 @@ void Host::Impl::service(Session& session, const Json& args) {
             session.invoke_async(handle,method,args,methods.at(method)=="sync",std::move(sink));
         }});
     } catch (const std::exception& error) {
-        wire_state.releases.emplace_back(&session,handle);
         // Service announcements may be one-way. A failed publication must
         // still reject the corresponding generation on this side.
         std::string why=error.what();
@@ -117,7 +115,25 @@ Json Host::Impl::dispatch(Session& session, const std::string& target, const std
     if (session.remote && (method=="link.offers" || method.starts_with("services.") ||
         (nodes.linked(&session) && method!="events.on" && method!="events.off" && method!="rows.failed" && method!="rows.ended")))
         return incoming(session,method,args);
-    if (method == "service") service(session,args);
+    if (method == "service") {
+        try { service(session,args); }
+        catch (...) {
+            // A late announcement can fail before a slot exists. Return its
+            // handle after this frame unwinds, unless another live slot owns it.
+            if (args.is_array() && args.size()>1 && args.at(1).is_string()) {
+                auto& handle=args.at(1).text();
+                auto owned=[&](const auto& entry) {
+                    return entry.first.first==&session && entry.second.handle==handle;
+                };
+                Key release{&session,handle};
+                auto& pending=wire_state.releases;
+                if (!handle.empty() && std::none_of(wire_state.slots.begin(),wire_state.slots.end(),owned) &&
+                    std::find(pending.begin(),pending.end(),release)==pending.end())
+                    pending.push_back(std::move(release));
+            }
+            throw;
+        }
+    }
     else if (method == "events.on") {
         auto& r = args.at(0);
         Listener l{&session,r.at("id").text(),r.contains("row") && r.at("row").is_string() ? r.at("row").text() : session.endpoint,r.at("name").text(),r.at("kind").text(),r.value("plugin",""),r.value("global",false)};

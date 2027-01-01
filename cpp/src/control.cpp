@@ -182,7 +182,7 @@ void print(const Json& value,bool json,bool call) {
         if (row.contains("missing") && !row.at("missing").empty()) std::cout<<" "<<row.at("missing").dump();
         std::cout<<'\n';
     }
-    for (auto field : {"services","runtimes","connections","listeners","instances","last_reload"})
+    for (auto field : {"services","runtimes","connections","listeners","instances","last_reload","reload_failures"})
         if (value.contains(field)) std::cout<<field<<": "<<value.at(field).dump()<<'\n';
     std::cout<<std::flush;
 }

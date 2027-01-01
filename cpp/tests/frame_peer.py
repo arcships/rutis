@@ -30,6 +30,7 @@ send(dict(op="hello", version=5, endpoint="py", capabilities=["runtime","reentra
 seq=0
 rows={}
 calls=[]
+released=[]
 def invoke(method, *args, error=False):
     global seq
     seq+=1
@@ -59,7 +60,7 @@ def answer(req):
     if method=="mount":
         reply={"features":["rows.v2","hosts","scopes"]}
     elif method=="rows.schema":
-        reply={"provides":{"probe":{"fire":"sync","calls":"sync"}} if args[0]=="b" else {}}
+        reply={"provides":{"probe":{"fire":"sync","calls":"sync","late":"sync","released":"sync"}} if args[0]=="b" else {}}
     elif method=="rows.load":
         row,name,_,labels,*_=args
         rows[name]=row
@@ -83,6 +84,16 @@ def answer(req):
         reply=list(calls)
     elif method=="calls":
         reply=list(calls)
+    elif method=="late":
+        # Both an announced and a declared service arrive after A is gone.
+        # Repeating B's handle must not drop the live sibling's service.
+        invoke("service","ghost","old-announced",2,dict(row=rows["a"],methods={}),error=True)
+        invoke("service","ghost","old-declared",3,error=True)
+        invoke("service","ghost","b-service",4,dict(row=rows["a"],methods={}),error=True)
+    elif method=="release":
+        released.append(args[0])
+    elif method=="released":
+        reply=list(released)
     elif method=="events.call":
         if args[0]["listener"]=="a1" and args[0]["mode"]=="emit":
             assert req.get("awaited") is False

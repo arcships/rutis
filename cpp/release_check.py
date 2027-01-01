@@ -6,6 +6,8 @@ from itertools import product
 from pathlib import Path
 import re
 import sys
+import tarfile
+import zipfile
 from xml.etree.ElementTree import ParseError
 
 import acceptance as audit
@@ -18,7 +20,7 @@ CLIENTS = {"python", "node", "bun", "go", "kotlin", "swift"}
 P0 = (*range(1529,1541), 1542,1543,1544,1545,1546,1548,1552,1553)
 ABI = {"ffi-abi", "ffi-channel_process", "ffi-entries", "ffi-local-runtime", "ffi-lifecycle", "ffi-python"}
 SHA = re.compile(r"^[0-9a-f]{64}$")
-LINK = re.compile(r"^https://github\.com/arcships/[\w.-]+/(?:issues|pull)/[1-9]\d*(?:#(?:issuecomment-|discussion_r)\d+)?$")
+LINK = re.compile(r"https://github\.com/arcships/rutis/(?:issues|pull)/[1-9]\d*#(?:issuecomment-|discussion_r)[1-9]\d*")
 
 
 def read(path):
@@ -94,13 +96,64 @@ def check_install(target, binaries, consumer):
     return binaries[exe]
 
 
+def check_channels(target, host, directory):
+    """Recheck the actual workflow artifacts without extracting or executing them."""
+    system,arch = target.split("-")
+    platform = {"windows":"win32", "linux":"linux", "macos":"darwin"}[system]+"-"+arch
+    exe = "rutis-host.exe" if system=="windows" else "rutis-host"
+    packages = directory/"packages"
+    proof = read(directory/"channels.json")
+    manifest = read(packages/"runtime.json")
+    require(proof["state"]=="complete" and proof["data_intact"] and proof["removed"]
+            and proof["rust_tools_on_path"] is False and proof["calls"]==dict(pip=42,npm=42,archive=42)
+            and proof["target"]==platform and proof["host"]==host
+            and manifest=={k:proof[k] for k in ("host","files","target")},
+            "incomplete or mismatched channel installation")
+    version = read(audit.ROOT/"node/rutis-host/package.json")["version"]
+    sdk = "rutis-"+version+"-py3-none-any.whl"
+    require(proof["python_sdk"]=={sdk:hashlib.sha256((directory/"wheels"/sdk).read_bytes()).hexdigest()},
+            "wrong Python SDK wheel")
+    stem = "rutis_host-"+version+".dev0+cpp"
+    suffix = {"windows":"win_amd64","linux":"linux_"+("x86_64" if arch=="x64" else "aarch64"),
+              "macos":r"macosx_[0-9]+_0_"+("x86_64" if arch=="x64" else "arm64")}[system]
+    wheels = [n for n in manifest["files"] if re.fullmatch(re.escape(stem)+"-py3-none-"+suffix+r"\.whl",n)]
+    require(len(wheels)==1,"wrong wheel tag for "+target)
+    expected = {
+        wheels[0]:stem+".data/scripts/"+exe,
+        f"rutis-host-{version}-cpp-{platform}"+(".zip" if system=="windows" else ".tar.gz"):"bin/"+exe,
+        f"rutis-host-{platform}-{version}-cpp.0.tgz":"package/bin/"+exe,
+        f"rutis-host-{version}-cpp.0.tgz":None,
+    }
+    require(set(manifest["files"])==set(expected) and
+            {p.name for p in packages.iterdir()}==set(expected)|{"runtime.json"},"wrong package set")
+    for name,member in expected.items():
+        path = packages/name
+        require(hashlib.sha256(path.read_bytes()).hexdigest()==manifest["files"][name],"changed package "+name)
+        if member is None:
+            continue
+        if name.endswith((".zip",".whl")):
+            with zipfile.ZipFile(path) as z:
+                require(z.namelist().count(member)==1,"missing or duplicate host in "+name)
+                image = z.read(member)
+        else:
+            with tarfile.open(path,"r:gz") as tar:
+                require(tar.getnames().count(member)==1 and tar.getmember(member).isfile(),"missing or duplicate host in "+name)
+                image = tar.extractfile(member).read()
+        require(hashlib.sha256(image).hexdigest()==host,"different host in "+name)
+
+
 def check_soak(host, soak):
     require(soak["state"] == "complete" and host == soak["host_exe"] and soak["rounds"] >= 1000
             and soak["releases"] == 2 * soak["rounds"] + 1, "requires 1000 complete instance cycles")
-    for key in ("leases","slots","sessions","wire_rows","wire_calls","wire_pending","listeners","references","waits"):
+    for key in ("leases","slots","sessions","wire_rows","wire_calls","wire_pending","listeners","references","waits",
+                "channels","held_references","links","pending_failures","publication_sets","releases"):
         require(soak["final"][key] == 0, "live resource " + key)
+    for key in ("active","calls","candidates","pending_disposals","queued","retiring","timers","transitions"):
+        require(soak["final"]["core"][key] == 0, "live core resource " + key)
+    for key in ("wait_capacity","listener_capacity"):
+        require(0 <= soak["final"][key] <= soak["baseline"][key], "growing capacity " + key)
     history = soak["handles"]
-    require(len(history)>=2 and all(type(n) is int and n>=0 for n in history),
+    require(len(history)>=14 and all(type(n) is int and n>=0 for n in history),
             "missing process handle samples")
     require(max(history)-min(history) < 16, "growing handle count")
 
@@ -113,8 +166,9 @@ def check_rollback(host, plugin, drill):
         row = steps[phase]
         require(row["value"] == 42 and row["starts"] == row["cleanups"] == n,
                 "unbalanced start/stop at "+phase)
-    require(steps["rejected"]["exit"] != 0 and drill["hot_value"] == 43 and drill["original_unchanged"]
-            and "node_modules/semver" in drill["npm_integrity"] and SHA.fullmatch(drill["frozen_lock"])
+    require(steps["rejected"]["exit"] == 1 and drill["hot_value"] == 43 and drill["original_unchanged"]
+            and {"node_modules/semver","node_modules/rutis-version-probe"} <= set(drill["npm_integrity"])
+            and SHA.fullmatch(drill["frozen_lock"])
             and all(SHA.fullmatch(drill["original"][p]) for p in
                     ("rutis.json","plugins/balance","plugins/uv.lock","package-lock.json")),
             "incomplete rollback or lock evidence")
@@ -168,6 +222,7 @@ def inspect(directories):
             require(target not in results, "duplicate "+target)
             consumer = read(directory/"consumer.json")
             host = check_install(target, binaries, consumer)
+            check_channels(target, host, directory)
             check_soak(host, read(directory/"soak.json"))
             if (directory/"cutover.json").exists():
                 check_rollback(host, consumer["rust_plugin"], read(directory/"cutover.json"))
@@ -179,7 +234,8 @@ def inspect(directories):
                 check_grid(binaries, directory/"grid")
                 grid = True
             results[target] = host
-        except (OSError,ValueError,KeyError,TypeError,AttributeError,ParseError) as exc:
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,ParseError,
+                tarfile.TarError,zipfile.BadZipFile,EOFError) as exc:
             errors.append(f"{directory.parent.name}/{directory.name} ({exc})")
     if not bindings:
         errors.append("six installed binding lifecycles")

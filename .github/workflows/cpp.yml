@@ -250,6 +250,12 @@ jobs:
           suffix=""
           if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
           python -B cpp/tests/consumer.py target/rutis-cpp --node-deps node/rutis-runtime/node_modules --rust "target/rust-plugin-sdk/debug/examples/weather$suffix" --report target/cpp-evidence/consumer.json
+      - name: Pack and verify offline archive, pip and npm channels
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          cmake --install target/cpp --config Release --component Runtime --prefix target/runtime
+          python -m pip wheel --no-deps --wheel-dir target/cpp-evidence/wheels ./python/rutis
+          python -B cpp/tests/runtime_channels.py target/runtime target/cpp-evidence/packages --wheels target/cpp-evidence/wheels --report target/cpp-evidence/channels.json
       - name: Exercise the locked legacy project and rollback
         if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
         shell: bash

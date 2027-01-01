@@ -140,7 +140,7 @@ Json Host::Impl::manage(const std::string& method, const Json& args) {
         Json calls=Json::array();
         for (auto& [name,n] : project_state.counts.items()) calls.push_back({{"name",name},{"count",n}});
         Json status={{"rows",rows},{"services",services},{"calls",calls},{"instances",project_state.current.instances}};
-        if (!project_state.last_reload.is_null()) status["last_reload"]=project_state.last_reload;
+        project_state.reload_status(status);
         return status;
     }
     if (project_state.changing || project_state.current.file.empty()) throw std::runtime_error("configuration is busy");
@@ -260,6 +260,7 @@ void Host::Impl::update(const fs::path& file, const Names& refresh, const Json& 
         if (project_state.current.file.empty()) for (auto& [name,port] : next.ports)
             std::cerr << "rutis-host: listening on " << name << " " << port->bound << '\n';
         project_state.current=std::move(next);
+        if (!phase) project_state.retire_failures(refresh,persist);
         for (auto it=nodes.links.begin();it!=nodes.links.end();) {
             auto& [s,l]=*it++;
             if (!project_state.current.routes.contains(l.route) || project_state.current.routes.at(l.route)!=l.config) detach(s);

@@ -11,6 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release_check as gate
+import package_runtime as pkg
 
 HOST = "a"*64
 LIB = "b"*64
@@ -31,7 +32,9 @@ class ReviewTests(unittest.TestCase):
         review = gate.read(gate.REVIEW)
         self.assertEqual(set(map(int,review["p0"])), set(gate.P0))
         for key in review["p0"]:
-            for value in (None,"approved","https://example.invalid/"):
+            for value in (None,"approved","https://example.invalid/",
+                          "https://github.com/arcships/rutis/issues/"+key,
+                          "https://github.com/arcships/other/issues/1#issuecomment-2"):
                 entry = deepcopy(review)
                 entry["p0"][key] = value
                 self.assertTrue(any(s.startswith("P0 reviews") and key in s for s in gate.decisions(book,entry)))
@@ -58,6 +61,44 @@ class ReviewTests(unittest.TestCase):
                            ("rust_tools_on_path",True),("embedding_cycles",1),("host",dict(loaded=[]))):
             self.assertRaises(ValueError,check,{**trial,key:value})
         self.assertRaises(ValueError,gate.check_install,"linux-arm64",pair,trial)
+
+    def test_channels_require_installed_and_archived_host(self):
+        version = gate.read(gate.audit.ROOT/"node/rutis-host/package.json")["version"]
+        def sha(data):
+            return hashlib.sha256(data).hexdigest()
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            output = folder/"packages"
+            output.mkdir()
+            (folder/"wheels").mkdir()
+            sdk = f"rutis-{version}-py3-none-any.whl"
+            (folder/"wheels"/sdk).write_bytes(b"sdk")
+            host = sha(b"host")
+            archive = output/f"rutis-host-{version}-cpp-linux-x64.tar.gz"
+            pkg.tarred(archive,{"bin/rutis-host":b"host"})
+            pkg.tarred(output/f"rutis-host-{version}-cpp.0.tgz",{"package/cli":b"cli"})
+            pkg.tarred(output/f"rutis-host-linux-x64-{version}-cpp.0.tgz",{"package/bin/rutis-host":b"host"})
+            stem = f"rutis_host-{version}.dev0+cpp"
+            pkg.zipped(output/(stem+"-py3-none-linux_x86_64.whl"),{stem+".data/scripts/rutis-host":b"host"})
+            manifest = dict(target="linux-x64",host=host,files={f.name:sha(f.read_bytes()) for f in output.iterdir()})
+            def receipts(**changes):
+                record = dict(**manifest,python_sdk={sdk:sha(b"sdk")},removed=True,state="complete",
+                              data_intact=True,rust_tools_on_path=False,calls=dict(pip=42,npm=42,archive=42))
+                (folder/"channels.json").write_text(json.dumps({**record,**changes}))
+                (output/"runtime.json").write_text(json.dumps(manifest))
+            check = lambda:gate.check_channels("linux-x64",host,folder)
+            receipts()
+            check()
+            for changed in (dict(removed=False),dict(rust_tools_on_path=True),dict(calls={"pip":42}),
+                            dict(data_intact=False),dict(python_sdk={}),dict(state="incomplete")):
+                receipts(**changed)
+                self.assertRaises(ValueError,check)
+            receipts()
+            pkg.tarred(archive,{"bin/rutis-host":b"other"})
+            self.assertRaisesRegex(ValueError,"changed package",check)
+            manifest["files"][archive.name]=sha(archive.read_bytes())
+            receipts()
+            self.assertRaisesRegex(ValueError,"different host",check)
 
     def test_bindings_must_use_the_released_image_and_clean_up(self):
         trial = dict(state="complete",all_clients=True,pinned_kotlin=True,library=LIB,
@@ -93,13 +134,19 @@ class ReviewTests(unittest.TestCase):
                 self.assertRaises(ValueError,gate.check_grid,images,folder)
 
     def test_short_or_leaking_soak(self):
-        fields = "leases slots sessions wire_rows wire_calls wire_pending listeners references waits"
-        test = dict(state="complete",rounds=1000,releases=2001,host_exe=HOST,handles=[5,6],
-                    final={k:0 for k in fields.split()})
+        fields = ("leases slots sessions wire_rows wire_calls wire_pending listeners references waits "
+                  "channels held_references links pending_failures publication_sets releases")
+        core = "active calls candidates pending_disposals queued retiring timers transitions"
+        capacities = dict(wait_capacity=2, listener_capacity=4)
+        test = dict(state="complete",rounds=1000,releases=2001,host_exe=HOST,handles=[5,6]*7,
+                    baseline=capacities,final={**dict.fromkeys(fields.split(),0),**capacities,
+                                              "core":dict.fromkeys(core.split(),0)})
         gate.check_soak(HOST,test)
-        for key, value in (("rounds",999),("releases",2000),("host_exe",LIB),("handles",[5,120]),
+        for key, value in (("rounds",999),("releases",2000),("host_exe",LIB),("handles",[5,120]*7),
+                           ("handles",[5,6]),
                            ("handles",[]),("handles",[0]),("handles",[None,None]),
-                           ("final",{**test["final"],"leases":1})):
+                           ("final",{**test["final"],"leases":1}),("final",{**test["final"],"wait_capacity":50}),
+                           ("final",{**test["final"],"core":{**test["final"]["core"],"retiring":1}})):
             self.assertRaises(ValueError,gate.check_soak,HOST,{**test,key:value})
 
     def test_cold_rollback_and_unmodified_locks_required(self):
@@ -107,11 +154,12 @@ class ReviewTests(unittest.TestCase):
         steps.update(rejected={"exit":1},offline=dict(value=42,starts=2,cleanups=2))
         drill = dict(state="complete",host_exe=HOST,legacy_exe=LIB,rust_plugin=PLUGIN,steps=steps,
                      hot_value=43,original_unchanged=True,frozen_lock="d"*64,
-                     npm_integrity={"node_modules/semver":"verified"},
+                     npm_integrity=["node_modules/semver","node_modules/rutis-version-probe"],
                      original={k:"e"*64 for k in ("rutis.json","plugins/balance","plugins/uv.lock","package-lock.json")})
         gate.check_rollback(HOST,PLUGIN,drill)
         for key,value in (("original_unchanged",False),("legacy_exe",HOST),("rust_plugin",None),
-                          ("steps",{**steps,"rejected":{"exit":0}}),("npm_integrity",{})):
+                          ("steps",{**steps,"rejected":{"exit":0}}),("steps",{**steps,"rejected":{"exit":139}}),
+                          ("npm_integrity",["node_modules/semver"])):
             self.assertRaises(ValueError,gate.check_rollback,HOST,PLUGIN,{**drill,key:value})
 
 

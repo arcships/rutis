@@ -200,6 +200,45 @@ def check(work,lang):
     print("PASS",lang,"dev import/build and apply failures, unchanged sibling, dependent restart, module rejection, cold restart",flush=True)
 
 
+def overlapping_failures(work):
+    file,source,doc,edit=project(work,"py")
+    reader=work/"reader.py"
+    with live(work,"run") as (p,before):
+        def reload(name,ok=True):
+            return request(p,"call",target="rutis/loader.reload",args=[name],ok=ok)
+        edit("bad")
+        rejected=source.read_bytes()
+        assert "rejected candidate" in reload("provider",False)
+        first=request(p,"status")["last_reload"]
+        write(reader,"def invalid(:")
+        for _ in range(3):
+            reload("reader",False)
+            report=request(p,"status")
+            assert report["rows"]==before["rows"]
+            assert report["reload_failures"]==[first,report["last_reload"]],report
+            assert report["last_reload"]["refresh"]==["reader"]
+            assert request(p,"call",target="rutis/loader.status")["reload_failures"]==report["reload_failures"]
+        write(file,"{")
+        assert "invalid JSON" in request(p,"reload",ok=False)
+        write(reader,READER)
+        reload("reader")
+        pending=request(p,"status")
+        assert pending["last_reload"]["phase"]=="read" and len(pending["reload_failures"])==2,pending
+        doc["rows"][0]["config"]={"revision":2}
+        write(file,doc)
+        restored=request(p,"reload")
+        assert restored["last_reload"]==first and "reload_failures" not in restored,restored
+        for name in ("reader","provider"):
+            assert restored["rows"][name]["generation"]!=before["rows"][name]["generation"]
+        assert restored["rows"]["stable"]==before["rows"]["stable"]
+        assert source.read_bytes()==rejected and request(p,"call",target="reader.read")==["v1",1]
+        edit("v2")
+        reload("provider")
+        assert "last_reload" not in request(p,"status")
+        assert request(p,"call",target="reader.read")==["v2",1]
+    print("PASS independent reload diagnostics, dependency restart and unchanged rejected source",flush=True)
+
+
 def watch(work):
     file,_,doc,_=project(work,"py")
     with live(work,"run","--watch-config") as (p,before):
@@ -242,4 +281,5 @@ if __name__=="__main__":
     for language in sys.argv[2:] or ["py"]:
         with tempfile.TemporaryDirectory(prefix="rutis reload ") as tmp: check(Path(tmp),language)
         if language=="py":
+            with tempfile.TemporaryDirectory(prefix="rutis failures ") as tmp: overlapping_failures(Path(tmp))
             with tempfile.TemporaryDirectory(prefix="rutis config ") as tmp: watch(Path(tmp))

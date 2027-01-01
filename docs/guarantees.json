@@ -77,7 +77,7 @@
     "process-python": {"source":"cpp/tests/process_tree.py","tier":"pr","pass":["two concurrent channels","py cli idle","py cli busy","py cli loading","py embed idle","py embed busy","py embed loading","py embed drop"]},
     "wire-python": {"source":"cpp/tests/wire_values.py","tier":"pr","pass":["weather python 11 typed"]},
     "managed-py": {"source":"cpp/tests/managed.py","tier":"pr","pass":["py once, repeat, self-cancel"]},
-    "reload-py": {"source":"cpp/tests/reload.py","tier":"pr","pass":["py dev import/build and apply failures","stable window, project and runtime restart policy"]},
+    "reload-py": {"source":"cpp/tests/reload.py","tier":"pr","pass":["py dev import/build and apply failures","independent reload diagnostics, dependency restart and unchanged rejected source","stable window, project and runtime restart policy"]},
     "process-go": {"source":"cpp/tests/process_tree.py","tier":"full","pass":["go cli idle","go cli busy","go cli loading","go embed idle","go embed busy","go embed loading","go embed drop"]},
     "wire-go": {"source":"cpp/tests/wire_values.py","tier":"full","pass":["weather go 7 typed"]},
     "reload-go": {"source":"cpp/tests/reload.py","tier":"full","pass":["go dev import/build and apply failures"]},

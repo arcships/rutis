@@ -237,8 +237,12 @@ python -B cpp/release_check.py target/evidence --report target/switch-review.jso
 
 汇总报告用 `evidence_errors` 列出缺失或不匹配的自动化证据，用 `pending_reviews` 列出待人工评审项。前者非空会使 Actions 汇总任务失败。任一列表非空，默认内核切换都保持阻止状态。
 
+手动触发的完整流程还为每个平台保留 `channels.json`、`packages/` 和 `wheels/`。从 Runtime 安装目录生成归档、平台 wheel、npm 启动器和平台包。三种入口在无法找到 Rust 工具链的路径下离线安装，调用同一 Python 插件返回 42，卸载后核对原项目。汇总时重新计算包和 SDK 的摘要，并从三个原生包中分别读取宿主与 CTest 产物比对。这些是未做正式发行签名的预览包。Linux 只验证当前运行机的原生标签，不能外推到 musl 或 manylinux。评审链接应定位到本仓库的具体评论。检查器只校验格式，签收人须另行核对作者、内容和候选版本。
+
 [完整流程](../.github/workflows/cpp.yml)还准备了实际 SDK、语言工具、依赖、逐平台消费测试、1,000 轮生存期验证、六种应用绑定、49 组事件与至少一次带锁回退。仅运行上面三条命令无法凑齐所有平台。证据必须匹配同一源版本与被测二进制。Windows x64 需要 MSVC，Linux 与 macOS 各需要 x64 和 arm64。每个平台独立提供 report.json、inventory.json、tests.xml、consumer.json 与 soak.json。至少一个通过的平台还要给出 cutover.json，另核对 bindings.json 和 grid 目录。缺项、跳过、伪造完成行、二进制不符和未决评审都阻止切换。只检查本地材料，不联网推断工单状态。
 
 [机器清单](guarantees.json)区分 41 条核心承诺与 1 条 SDK 保证，记录 Rust 基准 `22289a1c` 与原版部分支持的项目。C++ 测试通过也需单独审批三处行为变化。装载失败保留旧实例与其状态，重读失败保留最近生效的模块，开发模式 apply 失败保持原行运行。依赖“失败即停机”的产品要检查 last_reload 并显式停止或隔离，不能只看进程存活。错误路径分别对应 loader/apply-failure-rolls-back、loader/reload-all-or-nothing 与 host/dev-failed-reload-keeps-old。
+
+调用者用 `last_reload` 查最近一次仍未解决的错误。多个模块或配置同时失败时，`reload_failures` 按时间顺序列出这些错误。修好一处后，其他模块仍在运行旧代码时会保留相应诊断。检查 `active_versions` 和行的 `generation` 判断实际运行的版本。失败后手工改坏的源码仍在磁盘上，冷启动前须修复或还原。需要失败即停止的产品应在检测到失败时停止路由，待版本确认且诊断解除后再恢复。
 
 在[评审记录](../cpp/release-review.json)有空项、差异未批准或证据不全时，检查器以 `BLOCKED C++ default switch` 开头逐项说明原因，退出 1。通过仅表示具备人工评审条件。审核人按 [#1475](https://github.com/arcships/rutis/issues/1475) 检查交付与回退，按 [#183](https://github.com/arcships/rutis/issues/183) 核对回归，并按 [#663](https://github.com/arcships/rutis/issues/663) 复查各角色体验。只有正式决策后才切换唯一默认入口。

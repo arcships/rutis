@@ -86,6 +86,7 @@ def run(stage, artifacts, wheels, work):
 
     # No global install, Cargo or dependency lookup outside the local wheel directory.
     [wheel] = [artifacts/n for n in expected["files"] if n.endswith(".whl")]
+    [sdk] = list(wheels.glob("rutis-*-py3-none-any.whl"))
     pip = [sys.executable,"-B","-m","pip","--python",python,"--no-cache-dir"]
     execute(*pip,"install","--no-index","--find-links",wheels,wheel)
     execute(*pip,"check")
@@ -122,7 +123,8 @@ def run(stage, artifacts, wheels, work):
     execute(*pip,"uninstall","-y","rutis")
     assert all(digest(app/key)==value for key,value in old.items())
     print("PASS offline npm launcher, native platform package, uninstall, project intact",flush=True)
-    return dict(state="complete", **expected, data_intact=True,
+    return dict(state="complete", **expected, data_intact=True, rust_tools_on_path=False,
+                python_sdk={sdk.name:digest(sdk)},
                 calls={"pip":42,"npm":42,"archive":42},removed=True)
 
 
