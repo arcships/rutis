@@ -250,6 +250,18 @@ jobs:
           suffix=""
           if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
           python -B cpp/tests/consumer.py target/rutis-cpp --node-deps node/rutis-runtime/node_modules --rust "target/rust-plugin-sdk/debug/examples/weather$suffix" --report target/cpp-evidence/consumer.json
+      - name: Exercise the locked legacy project and rollback
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          set -eo pipefail
+          ref=$(python -c 'import json,pathlib;print(json.loads(pathlib.Path("docs/guarantees.json").read_bytes())["baseline"])')
+          mkdir target/legacy
+          git archive "$ref" | tar -xf - -C target/legacy
+          cargo build --locked --manifest-path target/legacy/Cargo.toml -p rutis-host --target-dir target/legacy-out
+          python -B cpp/tests/cutover.py target/rutis-cpp/bin/rutis-host.exe --legacy target/legacy-out/debug/rutis-host.exe --rust target/rust-plugin-sdk/debug/examples/weather.exe --assets target/eco --report target/cpp-evidence/cutover.json
       - name: Repeatedly retire nested instances
         if: github.event_name == 'workflow_dispatch'
         shell: bash
@@ -257,16 +269,6 @@ jobs:
           suffix=""
           if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
           python -B cpp/tests/session_soak.py "target/rutis-cpp/bin/rutis-host$suffix" 1000 --report target/cpp-evidence/soak.json
-      - name: Exercise the locked legacy project and rollback
-        if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -eo pipefail
-          ref=$(python -c 'import json;print(json.load(open("docs/guarantees.json"))["baseline"])')
-          mkdir target/legacy
-          git archive "$ref" | tar -xf - -C target/legacy
-          cargo build --locked --manifest-path target/legacy/Cargo.toml -p rutis-host --target-dir target/legacy-out
-          python -B cpp/tests/cutover.py target/rutis-cpp/bin/rutis-host.exe --legacy target/legacy-out/debug/rutis-host.exe --rust target/rust-plugin-sdk/debug/examples/weather.exe --assets target/eco --report target/cpp-evidence/cutover.json
       - name: Build as a Rust author and deploy without a Rust toolchain
         run: python -B cpp/tests/rust_workflow.py - --tool target/rutis-cpp/tools/rutis.py
       - name: Reload native Rust in the host and migrate state without Rust tools
