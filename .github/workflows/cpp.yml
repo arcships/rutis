@@ -159,6 +159,10 @@ jobs:
             Linux) exe=""; lib=lib/librutis_ffi.so ;;
           esac
           python -B cpp/tests/transcripts.py "$sdk/bin/rutis-host$exe" --sdk "$sdk" --ffi "$sdk/$lib"
+      - name: Record tests, executed assertions and platform-specific differences
+        run: python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-evidence
+      - name: Check mixed Rust modes, ABI rejection and native image retirement
+        run: python -B cpp/tests/rust_mixed.py - --tool target/rutis-cpp/tools/rutis.py
       - uses: actions/setup-java@v4
         if: matrix.os == 'macos-15'
         with:
@@ -197,10 +201,6 @@ jobs:
           export RUTIS_SWIFT_SCRATCH="$PWD/target/author-swift"
           python -B cpp/tests/binary_dev.py - swift --tool "$tool"
           python -B cpp/tests/language_packages.py - swift --tool "$tool"
-      - name: Check mixed Rust modes, ABI rejection and native image retirement
-        run: python -B cpp/tests/rust_mixed.py - --tool target/rutis-cpp/tools/rutis.py
-      - name: Record tests, executed assertions and platform-specific differences
-        run: python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-evidence
       - name: Check the generated interfaces with both language checkers
         shell: bash
         run: |

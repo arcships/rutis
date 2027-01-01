@@ -148,7 +148,18 @@ def exercise(app, user, stage, env, versions, unsupported):
         assert json.loads(read()[7:])["ok"]
         child = call("reader.pid")
         assert call("meter.pid") == proc.pid != child
-        assert [c.pid for c in proc.children()] == [child]
+        children = {c.pid: c for c in proc.children()}
+        expected = {child}
+        if sys.platform == "darwin":
+            # One private group leader guards the process plugin. The native
+            # plugin must still live in this host, with no process of its own.
+            leader = os.getpgid(child)
+            assert leader not in (child, proc.pid) and leader in children, children
+            guard = children[leader]
+            assert os.getpgid(leader) == leader and guard.cmdline()[-2:] == [
+                "-c", "read -r line || kill -KILL -- -$$"], guard
+            expected.add(leader)
+        assert set(children) == expected, children
         assert call("reader.read") == 0
         assert call("reader.measure", "e\u0301") == 1
         print(f"PASS mixed host/native PID {proc.pid}, process PID {child}, process -> native", flush=True)
@@ -202,6 +213,7 @@ def exercise(app, user, stage, env, versions, unsupported):
             call("rutis/loader.close_instance", who)
         request("shutdown")
         assert p.wait(timeout=20) == 0
+        assert not psutil.wait_procs(list(children.values()), timeout=5)[1]
         assert not list(stage.glob("rutis-native-*"))
         print("PASS 6 busy swaps, 2 tenants, v1 <-> v2, unsupported v7, panic, images and files retired",
               flush=True)
