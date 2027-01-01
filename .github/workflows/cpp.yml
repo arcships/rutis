@@ -139,6 +139,9 @@ jobs:
         run: cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON
       - run: cmake --build target/cpp --config Release --parallel 3
       - run: cmake --install target/cpp --config Release --prefix target/rutis-cpp
+      - name: Install locked Node dependencies for the staged bindings and rollback drill
+        if: matrix.os == 'macos-15' || (github.event_name == 'workflow_dispatch' && runner.os == 'Windows')
+        run: npm ci --prefix target/rutis-cpp/share/rutis/bindings/node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Verify the installed developer guide transcripts
         shell: bash
         run: |
@@ -171,7 +174,6 @@ jobs:
           export RUTIS_KOTLIN_EVENTS="$(python -c 'import json,os; print(json.dumps(["java","-jar",os.environ["RUTIS_KOTLIN_JAR"]]))')"
           host=target/rutis-cpp/bin/rutis-host
           tool=target/rutis-cpp/tools/rutis.py
-          npm ci --prefix target/rutis-cpp/share/rutis/bindings/node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund
           python -B cpp/ffi/tests/matrix.py target/rutis-cpp --kotlin-cache target/kotlin-deps --fetch-kotlin --report target/cpp-evidence/bindings.json
           python -B cpp/ffi/tests/device.py target/rutis-cpp/lib/librutis_ffi.dylib
           python -B cpp/tests/discovery.py "$host" --swift "$RUTIS_SWIFT_EXE"

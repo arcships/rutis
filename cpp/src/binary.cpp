@@ -43,7 +43,12 @@ bool marked(const fs::path& path,const std::string& language) {
     return false;
 }
 std::string stamp(const fs::path& path) {
-    return Json::array({utf8(path),fs::file_size(path),fs::last_write_time(path).time_since_epoch().count()}).dump();
+    // libc++ uses 128-bit file clock ticks. Keep sub-second changes in
+    // the identity without passing a nonstandard integer to Value.
+    const auto ticks=fs::last_write_time(path).time_since_epoch().count();
+    constexpr int radix=1000000000;
+    return Json::array({utf8(path),fs::file_size(path),
+                        static_cast<int64_t>(ticks/radix),static_cast<int64_t>(ticks%radix)}).dump();
 }
 }
 
