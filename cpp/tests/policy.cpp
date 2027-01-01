@@ -67,6 +67,17 @@ plugin=define_plugin(apply,inject=["acl","forwarder"],provides={"client":{"read"
     },Json::object(),{},{},{{"forwarder",forward}}};
     Host host({acl,relay});
     host.load(file);
+    // Native startup may still be in flight when load() returns. The
+    // scoped client requires both providers before it can publish "client".
+    const auto deadline=std::chrono::steady_clock::now()+10s;
+    for (;;) {
+        auto status=host.status();
+        const auto& services=status.at("services");
+        if (services.contains("acl") && services.contains("forwarder")) break;
+        if (std::chrono::steady_clock::now()>=deadline)
+            throw std::runtime_error("native policy providers not ready: "+status.dump());
+        host.poll(5ms);
+    }
     host.create_instance("group","red");
     host.create_instance("group","blue");
     auto read=[&](std::string owner,std::string ask){return host.call_instance(owner,"client","read",Json::array({ask}));};

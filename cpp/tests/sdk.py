@@ -55,7 +55,8 @@ with tempfile.TemporaryDirectory(prefix="rutis sdk ") as tmp:
     calls=[{"op":"call","target":"probe."+name,"args":[{"flag":False,"ratio":1.25}]}
            for name in ("values","pipeline","bail","bad","state")]
     cmds="\n".join(map(json.dumps,calls+[{"op":"shutdown"}]))+"\n"
-    result=subprocess.run([Path(sys.argv[1]).resolve(),"run","--stdio"],cwd=root,input=cmds,
+    # Queue the calls only after the native providers and listeners are live.
+    result=subprocess.run([Path(sys.argv[1]).resolve(),"run","--stdio","--wait-ready"],cwd=root,input=cmds,
                           stdout=subprocess.PIPE,text=True,timeout=45)
     records=[json.loads(s[7:]) for s in result.stdout.splitlines() if s.startswith("rutis> ")]
     print(records[1:-1],flush=True)

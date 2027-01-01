@@ -89,13 +89,16 @@ def trigger(pid,kind,owned=()):
             k.GetConsoleWindow.restype=c.c_void_p
             window=k.GetConsoleWindow()
             assert window,"private console window is unavailable"
-            assert c.windll.user32.PostMessageW(c.c_void_p(window),0x10,0,0)
         else:
             handler=c.WINFUNCTYPE(c.c_int,c.c_uint)(lambda event:1)
             assert k.SetConsoleCtrlHandler(handler,True)
             assert k.GenerateConsoleCtrlEvent(0 if kind=="interrupt" else 1,0),c.get_last_error()
             time.sleep(.2)
     finally: k.FreeConsole()
+    if kind=="close":
+        # Detach the helper before posting WM_CLOSE. Otherwise the console
+        # can terminate the sender along with the host it is testing.
+        assert c.windll.user32.PostMessageW(c.c_void_p(window),0x10,0,0)
 
 
 def options():
