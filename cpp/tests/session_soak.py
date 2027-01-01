@@ -48,6 +48,12 @@ def handles(pid):
             return n.value
         finally:
             if h: k.CloseHandle(h)
+    if sys.platform=="darwin":
+        try:
+            import psutil
+        except ImportError:
+            return None  # Optional for the short local smoke test.
+        return psutil.Process(pid).num_fds()
     folder=Path("/proc")/str(pid)/"fd"
     return len(list(folder.iterdir())) if folder.is_dir() else None
 

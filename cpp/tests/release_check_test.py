@@ -18,6 +18,14 @@ PLUGIN = "c"*64
 
 
 class ReviewTests(unittest.TestCase):
+    def test_missing_evidence_is_separate_from_review_decisions(self):
+        result = gate.inspect([])
+        self.assertFalse(result["ready_for_review"])
+        self.assertEqual(result["blockers"],result["pending_reviews"]+result["evidence_errors"])
+        for target in gate.TARGETS:
+            self.assertIn(target+" evidence",result["evidence_errors"])
+        self.assertEqual(result["pending_reviews"],gate.decisions(gate.audit.load(),gate.read(gate.REVIEW)))
+
     def test_decisions_cannot_be_skipped(self):
         book = gate.audit.load()
         review = gate.read(gate.REVIEW)
@@ -90,6 +98,7 @@ class ReviewTests(unittest.TestCase):
                     final={k:0 for k in fields.split()})
         gate.check_soak(HOST,test)
         for key, value in (("rounds",999),("releases",2000),("host_exe",LIB),("handles",[5,120]),
+                           ("handles",[]),("handles",[0]),("handles",[None,None]),
                            ("final",{**test["final"],"leases":1})):
             self.assertRaises(ValueError,gate.check_soak,HOST,{**test,key:value})
 

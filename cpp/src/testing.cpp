@@ -69,6 +69,9 @@ struct Harness {
             throw std::runtime_error("isolate."+key+" must be true or a label, not "+value.dump());
         auto rows=host.document().at("rows");
         rows.push_back(Json{{"id",id},{"name","test:"+name},{"config",config},{"isolate",isolate}});
+        // Reports remain readable after unload, but a new row may reuse the
+        // same id. Clear before apply so its own startup reports survive.
+        reports.erase(id);
         host.reconcile_rows(std::move(rows));
         loaded.insert(id);
         publish();

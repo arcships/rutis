@@ -233,6 +233,8 @@ python -B cpp/acceptance.py target/cpp --tier full --all --out target/evidence
 python -B cpp/release_check.py target/evidence --report target/switch-review.json
 ```
 
+汇总报告用 `evidence_errors` 列出缺失或不匹配的自动化证据，用 `pending_reviews` 列出待人工评审项。前者非空会使 Actions 汇总任务失败。任一列表非空，默认内核切换都保持阻止状态。
+
 [完整流程](../.github/workflows/cpp.yml)还准备了实际 SDK、语言工具、依赖、逐平台消费测试、1,000 轮生存期验证、六种应用绑定、49 组事件与至少一次带锁回退。仅运行上面三条命令无法凑齐所有平台。证据必须匹配同一源版本与被测二进制。Windows x64 需要 MSVC，Linux 与 macOS 各需要 x64 和 arm64。每个平台独立提供 report.json、inventory.json、tests.xml、consumer.json 与 soak.json。至少一个通过的平台还要给出 cutover.json，另核对 bindings.json 和 grid 目录。缺项、跳过、伪造完成行、二进制不符和未决评审都阻止切换。只检查本地材料，不联网推断工单状态。
 
 [机器清单](guarantees.json)区分 41 条核心承诺与 1 条 SDK 保证，记录 Rust 基准 `22289a1c` 与原版部分支持的项目。C++ 测试通过也需单独审批三处行为变化。装载失败保留旧实例与其状态，重读失败保留最近生效的模块，开发模式 apply 失败保持原行运行。依赖“失败即停机”的产品要检查 last_reload 并显式停止或隔离，不能只看进程存活。错误路径分别对应 loader/apply-failure-rolls-back、loader/reload-all-or-nothing 与 host/dev-failed-reload-keeps-old。

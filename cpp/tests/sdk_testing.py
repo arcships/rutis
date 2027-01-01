@@ -101,6 +101,8 @@ if __name__ == "__main__":
             run("bun/rutis-bun", "bun", "test", "test/sdk.test.ts", "test/sdk-leak.test.ts",
                 "test/sdk-taken.test.ts", "test/sdk-definitions.test.ts", "test/managed-timers.test.ts")
         elif runtime == "go":
-            run("go/rutis", "go", "test", "-count=1", "-timeout", "220s", "./rutistest")
+            # Exercise row id reuse in the same test host. In particular,
+            # filter/throws-in-emit must report exactly one failure each time.
+            run("go/rutis", "go", "test", "-count=2", "-timeout", "220s", "./rutistest")
         else:
             raise ValueError(runtime)

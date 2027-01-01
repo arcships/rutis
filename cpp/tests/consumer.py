@@ -71,10 +71,19 @@ def dependencies(exe):
     if WIN and shutil.which("dumpbin"):
         lines = subprocess.check_output(["dumpbin", "/nologo", "/dependents", exe], text=True, errors="replace")
         return sorted(re.findall(r"(?im)^\s*([\w.-]+\.dll)\s*$", lines))
+    if MAC:
+        rows = subprocess.check_output(["otool", "-L", exe], text=True).splitlines()
+        names = [line.strip().split(" (compatibility version ",1)[0] for line in rows[1:] if line.strip()]
+        if exe.suffix == ".dylib":
+            # otool -L lists the library's own LC_ID_DYLIB before its imports.
+            # Remove only that exact entry, not other Rutis dependencies.
+            identity = subprocess.check_output(["otool", "-D", exe], text=True).splitlines()
+            assert len(identity)==2 and names and names[0]==identity[1].strip(), (identity,names)
+            names.pop(0)
+        return sorted(names)
     if not WIN:
-        command = ["otool", "-L", exe] if MAC else ["ldd", exe]
-        rows = subprocess.check_output(command, text=True, errors="replace").splitlines()
-        return sorted(line.split()[0] for line in rows[1:] if line.strip())
+        rows = subprocess.check_output(["ldd", exe], text=True, errors="replace").splitlines()
+        return sorted(line.split()[0] for line in rows if line.strip())
     return []
 
 

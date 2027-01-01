@@ -100,8 +100,9 @@ def check_soak(host, soak):
     for key in ("leases","slots","sessions","wire_rows","wire_calls","wire_pending","listeners","references","waits"):
         require(soak["final"][key] == 0, "live resource " + key)
     history = soak["handles"]
-    if history:
-        require(max(history)-min(history) < 16, "growing handle count")
+    require(len(history)>=2 and all(type(n) is int and n>=0 for n in history),
+            "missing process handle samples")
+    require(max(history)-min(history) < 16, "growing handle count")
 
 
 def check_rollback(host, plugin, drill):
@@ -156,7 +157,8 @@ def check_grid(binaries, directory):
 
 def inspect(directories):
     registry = audit.load()
-    blockers = decisions(registry, read(REVIEW))
+    reviews = decisions(registry, read(REVIEW))
+    errors = []
     source = audit.source_id()
     results = {}
     rollback = bindings = grid = False
@@ -178,15 +180,16 @@ def inspect(directories):
                 grid = True
             results[target] = host
         except (OSError,ValueError,KeyError,TypeError,AttributeError,ParseError) as exc:
-            blockers.append(f"{directory.name} ({exc})")
+            errors.append(f"{directory.parent.name}/{directory.name} ({exc})")
     if not bindings:
-        blockers.append("six installed binding lifecycles")
+        errors.append("six installed binding lifecycles")
     if not grid:
-        blockers.append("all 49 ordered SDK pairs against a second host")
+        errors.append("all 49 ordered SDK pairs against a second host")
     if not rollback:
-        blockers.append("locked rollback drill")
-    blockers.extend(target+" evidence" for target in TARGETS if target not in results)
-    return dict(**source, platforms=results, blockers=blockers, ready_for_review=not blockers)
+        errors.append("locked rollback drill")
+    errors.extend(target+" evidence" for target in TARGETS if target not in results)
+    return dict(**source, platforms=results, evidence_errors=errors, pending_reviews=reviews,
+                blockers=reviews+errors, ready_for_review=not (reviews or errors))
 
 
 def main():

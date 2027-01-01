@@ -298,6 +298,16 @@ jobs:
           shopt -s nullglob
           python -B cpp/release_check.py review/*/cpp-evidence --report switch-review.json || test -s switch-review.json
           python -c 'import json; d=json.load(open("switch-review.json")); print("## C++ candidate review"); print("\n".join("- "+b for b in d["blockers"]) or "Ready for release review")' >> "$GITHUB_STEP_SUMMARY"
+      - name: Require complete matching release evidence on all five platforms
+        run: |
+          python - <<'PY'
+          import json
+          with open("switch-review.json") as stream:
+              report = json.load(stream)
+          if report["evidence_errors"]:
+              raise SystemExit("\n".join(report["evidence_errors"]))
+          print("Verified", ", ".join(sorted(report["platforms"])))
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
