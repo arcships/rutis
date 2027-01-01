@@ -223,5 +223,9 @@ def test(root):
 
 if __name__=="__main__":
     with tempfile.TemporaryDirectory(prefix="rutis ctl ") as directory:
-        ENV["XDG_RUNTIME_DIR"]=directory
+        if os.name!="nt":
+            # Force a path longer than sun_path even with /tmp as the root.
+            long_dir=Path(directory)/("x"*96)
+            long_dir.mkdir(mode=0o700)
+        ENV["XDG_RUNTIME_DIR"]=str(long_dir) if os.name!="nt" else directory
         test(Path(directory))

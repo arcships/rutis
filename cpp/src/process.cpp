@@ -32,6 +32,7 @@ unsigned __k32_GetLastError();
 #endif
 #ifdef __APPLE__
 #include <crt_externs.h>
+#include <spawn.h>
 #endif
 #ifdef __linux__
 #include <sys/prctl.h>
@@ -50,6 +51,59 @@ unsigned __k32_GetLastError();
 
 namespace rutis {
 using namespace std::chrono_literals;
+#ifdef __APPLE__
+namespace {
+// Darwin has no parent-death signal. A pipe held only by the host guards
+// a private process group, including a listener stuck outside its event loop.
+// Start the group leader first: even a crash during fork cannot leave an
+// unguarded runtime. The fixed command takes no plugin input or environment.
+class DarwinGroup {
+    int writer_=-1;
+    pid_t leader_=-1;
+public:
+    void start() {
+        int ends[2];
+        if (pipe(ends)) throw std::runtime_error("cannot create runtime lifetime pipe");
+        posix_spawn_file_actions_t actions;
+        posix_spawnattr_t attr;
+        bool files=posix_spawn_file_actions_init(&actions)==0;
+        bool attrs=posix_spawnattr_init(&attr)==0;
+        char sh[]="/bin/sh", option[]="-c", watch[]="read -r line || kill -KILL -- -$$";
+        char* argv[]={sh,option,watch,nullptr};
+        char* env[]={nullptr};
+        pid_t pid=-1;
+        bool ok=files && attrs && fcntl(ends[1],F_SETFD,FD_CLOEXEC)==0 &&
+            !posix_spawn_file_actions_adddup2(&actions,ends[0],STDIN_FILENO) &&
+            !posix_spawn_file_actions_addopen(&actions,STDOUT_FILENO,"/dev/null",O_WRONLY,0) &&
+            !posix_spawn_file_actions_addopen(&actions,STDERR_FILENO,"/dev/null",O_WRONLY,0) &&
+            !posix_spawnattr_setpgroup(&attr,0) &&
+            !posix_spawnattr_setflags(&attr,POSIX_SPAWN_SETPGROUP|POSIX_SPAWN_CLOEXEC_DEFAULT) &&
+            !posix_spawn(&pid,sh,&actions,&attr,argv,env);
+        if (files) posix_spawn_file_actions_destroy(&actions);
+        if (attrs) posix_spawnattr_destroy(&attr);
+        close(ends[0]);
+        if (!ok) {
+            close(ends[1]);
+            throw std::runtime_error("cannot start runtime lifetime guard");
+        }
+        leader_=pid;
+        writer_=ends[1];
+    }
+    pid_t id() const {return leader_;}
+    void finish() {
+        if (leader_<=0) return;
+        // Normal retirement must not wait on a writer inherited by an
+        // unrelated fork in the embedding application.
+        kill(-leader_,SIGKILL);
+        close(writer_);
+        while (waitpid(leader_,nullptr,0)<0 && errno==EINTR) {}
+        leader_=-1;
+        writer_=-1;
+    }
+    ~DarwinGroup() {finish();}
+};
+}
+#endif
 #ifdef __linux__
 namespace {
 // Linux delivers PR_SET_PDEATHSIG when the parent *thread* exits. A short
@@ -186,6 +240,8 @@ struct ChildProcess::Impl {
 #else
 #ifdef __linux__
     std::shared_ptr<ProcessParent> spawner;
+#elif defined(__APPLE__)
+    DarwinGroup group;
 #endif
     pid_t process = -1;
     int status=0;
@@ -193,6 +249,9 @@ struct ChildProcess::Impl {
         if (process <= 0) return true;
         if (waitpid(process, &status, WNOHANG) != process) return false;
         process = -1;
+#ifdef __APPLE__
+        group.finish();
+#endif
         return true;
     }
 #endif
@@ -238,6 +297,9 @@ struct ChildProcess::Impl {
             while (waitpid(process, nullptr, 0) < 0 && errno == EINTR) {}
             process=-1;
         }
+#ifdef __APPLE__
+        group.finish();
+#endif
 #endif
 #if defined(_WIN32) || defined(__ftl_windows__)
         done=true;
@@ -374,6 +436,13 @@ struct ChildProcess::Impl {
             offset=end+1;
         }
         auto dir=command.cwd.c_str();
+        pid_t group_id=0;
+#ifdef __APPLE__
+        if (!terminal && !capture) {
+            group.start();
+            group_id=group.id();
+        }
+#endif
         long max_fd=sysconf(_SC_OPEN_MAX);
         if (max_fd<0) max_fd=65536;
 #ifdef __linux__
@@ -385,7 +454,7 @@ struct ChildProcess::Impl {
 #ifdef __linux__
             if (prctl(PR_SET_PDEATHSIG,SIGKILL)!=0 || getppid()!=parent) _exit(126);
 #endif
-            if ((!terminal && setpgid(0,0)) || chdir(dir)) _exit(126);
+            if ((!terminal && setpgid(0,group_id)) || chdir(dir)) _exit(126);
             auto nullfd=open("/dev/null",O_RDWR);
             if (nullfd<0 || (terminal ? fcntl(STDIN_FILENO,F_SETFD,0) : dup2(nullfd,STDIN_FILENO))<0) _exit(126);
             if (fcntl(STDERR_FILENO,F_GETFD)<0 && dup2(nullfd,STDERR_FILENO)<0) _exit(126);

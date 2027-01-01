@@ -64,13 +64,36 @@ class Endpoint {
     static bool ours(const std::string& path,struct stat& st) {
         return lstat(path.c_str(),&st)==0 && S_ISSOCK(st.st_mode) && st.st_uid==geteuid() && !(st.st_mode&0077);
     }
-    static sockaddr_un address(const std::string& path) {
-        sockaddr_un a{};
-        a.sun_family=AF_UNIX;
-        if (path.size()>=sizeof(a.sun_path)) throw std::runtime_error("local control path too long");
-        std::memcpy(a.sun_path,path.c_str(),path.size()+1);
-        return a;
-    }
+    // sun_path limits the spelling supplied to bind/connect, not the location
+    // of the socket. Keep it in the checked XDG directory, even on Darwin.
+    struct Address : sockaddr_un {
+        char temp[32]="/tmp/rutis-ctl-XXXXXX";
+        std::string alias;
+        explicit Address(std::string path) : sockaddr_un{} {
+            sun_family=AF_UNIX;
+            if (path.size()>=sizeof(sun_path)) {
+                auto slash=path.rfind('/');
+                auto parent=path.substr(0,slash);
+                auto suffix=path.substr(slash);
+                if (std::strlen(temp)+2+suffix.size()>=sizeof(sun_path))
+                    throw std::runtime_error("local control path too long");
+                alias.reserve(sizeof(temp)+2);
+                if (!mkdtemp(temp)) throw std::runtime_error("cannot create private control alias");
+                alias.assign(temp).append("/d");
+                if (symlink(parent.c_str(),alias.c_str())) {
+                    rmdir(temp);
+                    throw std::runtime_error("cannot shorten local control path");
+                }
+                std::memcpy(sun_path,alias.c_str(),alias.size());
+                std::memcpy(sun_path+alias.size(),suffix.c_str(),suffix.size()+1);
+            } else std::memcpy(sun_path,path.c_str(),path.size()+1);
+        }
+        Address(const Address&)=delete;
+        sockaddr* native() {return reinterpret_cast<sockaddr*>(static_cast<sockaddr_un*>(this));}
+        ~Address() {
+            if (!alias.empty()) {unlink(alias.c_str());rmdir(temp);}
+        }
+    };
     static bool peer(int fd) {
 #ifdef __linux__
         ucred who{};
@@ -94,7 +117,7 @@ public:
     Endpoint(const std::string& key)
         : base_(base(true)), path_(base_+"/"+key+"-"+std::to_string(pid())),
           socket_(::socket(AF_UNIX,SOCK_STREAM,0)) {
-        auto a=address(path_);
+        Address a(path_);
         for (auto& [name,number] : find(key)) {
             struct stat old{};
             if (number!=pid() && kill(static_cast<pid_t>(number),0)<0 && errno==ESRCH && ours(name,old))
@@ -102,7 +125,7 @@ public:
         }
         struct stat prev{};
         if (ours(path_,prev)) unlink(path_.c_str()); // PID reused after a crash
-        if (bind(socket_.native(),reinterpret_cast<sockaddr*>(&a),sizeof(a))<0)
+        if (bind(socket_.native(),a.native(),sizeof(sockaddr_un))<0)
             throw std::runtime_error("local control path already in use: "+path_);
         if (chmod(path_.c_str(),0600)<0 || !ours(path_,identity_) || listen(socket_.native(),64)<0) {
             unlink(path_.c_str());
@@ -131,8 +154,8 @@ public:
     }
     static Stream open(const std::string& path,unsigned number) {
         Stream s(::socket(AF_UNIX,SOCK_STREAM,0));
-        auto a=address(path);
-        if (connect(s.native(),reinterpret_cast<sockaddr*>(&a),sizeof(a))<0) {
+        Address a(path);
+        if (connect(s.native(),a.native(),sizeof(sockaddr_un))<0) {
             if (errno==ECONNREFUSED || errno==ENOENT) return {};
             throw std::runtime_error("local control connection refused or busy");
         }

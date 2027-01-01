@@ -121,6 +121,8 @@ The [archive](../cpp/archive/README.en.md) can reconstruct the custom collectors
 
 ### Protocol and language scope
 
+On macOS each noninteractive child runtime has one additional `/bin/sh` process. It leads a private process group and runs a fixed command waiting for a pipe held by the host. If the host dies, the group leader terminates the group even when a plugin is blocked in a synchronous call. The host reaps the leader on normal shutdown. Interactive debugging and manifest probes do not use this helper.
+
 Protocol 5 rejects versions 2 and 4 before load. Upgrade controllers, nodes and runtimes before reconnecting. Disconnect invalidates the old handles. Resolve services by name on the new session. Match offers and event declarations by generation. Send scoped fallback through `rows.default-scope` only to a peer that advertises it. Older peers need to declare scoped services during load. A route uses the intersection of negotiated capabilities. The regular frame limit is 16 MiB. With chunked negotiated, reassembly defaults to 256 MiB, adjustable with `RUTIS_MAX_TRANSFER`. See [the Rust guide](../cpp/rust.en.md) for that SDK's own limits.
 
 | Participant | Reproducible checks | Scope |

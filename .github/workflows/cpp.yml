@@ -105,6 +105,12 @@ jobs:
         if: runner.os == 'Windows'
         with:
           arch: x64
+      - name: Select the MSVC linker for Cargo even under Git Bash
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $linker = (Resolve-Path (Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/link.exe')).Path
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"

@@ -146,6 +146,7 @@ Session& Host::Impl::adopt(Runtime& runtime,LocalConnection link,Clock::time_poi
     wire_state.sessions.emplace(key,Peer{std::move(link),std::move(peer)});
     try { session.set_timeout(project_state.policy.greeting); session.mount(); session.set_timeout(wire_state.call_timeout); }
     catch (...) { wire_state.refs.sweep(&session); wire_state.sessions.erase(key); throw; }
+    if (auto& child=wire_state.sessions.at(key).link.process) child->stop_by(Clock::time_point::max());
     return session;
 }
 void Host::Impl::prune(const std::set<Session*>& keep) {

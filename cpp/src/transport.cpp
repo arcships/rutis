@@ -179,6 +179,9 @@ LocalConnection start_local(const RuntimeCommand& command,Clock::time_point dead
     const auto token = secret();
     auto child = std::make_unique<ChildProcess>(command, "tcp:127.0.0.1:" + std::to_string(ntohs(addr.sin_port)), token,
                                                 command.replaceable_image ? secret() : std::string{});
+    // A failed handshake must not spend another full shutdown grace period
+    // waiting for a child which never mounted.
+    child->stop_by(deadline);
     auto stream = std::make_unique<SocketTransport>();
     stream->limit=max_message;
     while (Clock::now() < deadline) {
