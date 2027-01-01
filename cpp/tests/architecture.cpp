@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <deque>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <thread>
 
@@ -119,15 +120,34 @@ void graph() {
 void transaction() {
     int count=0, retired=0;
     std::optional<Context> saved;
+    // Independent rows can clean up concurrently, even on a failed commit.
+    std::mutex log_mutex;
     std::vector<std::string> log;
+    auto record=[&](std::string entry) {
+        std::lock_guard<std::mutex> guard(log_mutex);
+        log.push_back(std::move(entry));
+    };
     // The destructor can run callbacks during exception unwinding.
     // Keep their captured state alive until after the Core has stopped.
     Core core;
+    auto after_retirement=[&] {
+        // The bounded drain on both success and rejection may already have
+        // returned while the outgoing generation is still running callbacks.
+        auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while (core.resources().at("retiring")!=0) {
+            expect(std::chrono::steady_clock::now()<deadline,"retirement did not finish");
+            core.settle();
+        }
+        std::lock_guard<std::mutex> guard(log_mutex);
+        std::vector<std::string> entries;
+        entries.swap(log);
+        return entries;
+    };
     Plugin counter{"counter","v1",{},[&](Context ctx,const Json&) {
         auto id = ++count;
         if (id==1) saved = ctx;
         ctx.provide("n",{{{"value","sync"}},[id,n=0](auto&,auto&) mutable {return id*100+(++n);}});
-        ctx.effect([&,ctx,id]{ ctx.withdraw("n"); log.push_back("counter"+std::to_string(id)); });
+        ctx.effect([&,ctx,id]{ ctx.withdraw("n"); record("counter"+std::to_string(id)); });
     }};
     Plugin client{"client","v1",{"n"},[&](Context ctx,const Json&){
         ctx.effect([&,ctx,first=count==1]{
@@ -136,20 +156,20 @@ void transaction() {
                 std::this_thread::sleep_for(Millis(80));
                 retired=ctx.call("n","value").get<int>();
             }
-            log.push_back("client");
+            record("client");
         });
         ctx.provide("use",{{{"get","sync"}},[ctx](auto&,auto&){return ctx.call("n","value");}});
         if (count==2) throw std::runtime_error("consumer rejected");
     }};
     Plugin waiting{"waiting","1",{"extra"},[&](Context ctx,const Json&){
-        ctx.effect([&]{log.push_back("waiting");});
+        ctx.effect([&]{record("waiting");});
     }};
     core.reconcile_transactional({counter,client,waiting});
     auto initial=core.diagnostics();
     expect(core.call("use","get")==101,"counter init");
     counter.revision="v2";
     rejects([&]{core.reconcile_transactional({counter,client,waiting});},"consumer rejected");
-    expect(log==std::vector<std::string>{"client","counter2"},"candidate disposal");
+    expect(after_retirement()==std::vector<std::string>{"client","counter2"},"candidate disposal");
     expect(saved->active() && core.call("use","get")==102 && count==2,"lost old state");
     auto extra=Plugin{"extra","1",{},[](Context ctx,const Json&){
         ctx.provide("extra",{{{"get","sync"}},[](auto&,auto&){return 1;}});
@@ -157,20 +177,20 @@ void transaction() {
     rejects([&]{core.reconcile_transactional({counter,client,waiting,extra},[]{
         throw std::runtime_error("store failed");
     });},"store failed");
+    auto rollback=after_retirement();
+    // Only the client depends on the counter. The waiting plugin may
+    // finish first, last or between them, but must run exactly once.
+    auto waiting_entry=std::find(rollback.begin(),rollback.end(),"waiting");
+    expect(waiting_entry!=rollback.end(),"missing independent cleanup");
+    rollback.erase(waiting_entry);
+    expect(rollback==std::vector<std::string>{"client","counter3"},"rollback disposal");
     expect(core.call("use","get")==103 && !core.providers().contains("extra"),"commit rollback");
     for (auto& [id,d] : core.diagnostics())
         expect(d.generation==initial.at(id).generation && d.missing==initial.at(id).missing,"diagnostics changed");
     core.reconcile_transactional({counter,client,waiting});
-    // Commit makes the new generation available while the old one can
-    // still be retiring. Synchronize before observing its callback state.
-    auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
-    while (core.resources().at("retiring")!=0) {
-        expect(std::chrono::steady_clock::now()<deadline,"retirement did not finish");
-        core.settle();
-    }
+    expect(after_retirement()==std::vector<std::string>{"client","counter1"},"reverse retirement");
     expect(retired==104 && core.take_errors().empty(),"cleanup lost old dependency");
     expect(!saved->active() && core.call("use","get")==401,"old withdrawal deleted new service");
-    expect(log[log.size()-2]=="client" && log.back()=="counter1","reverse retirement");
     core.shutdown();
 }
 
