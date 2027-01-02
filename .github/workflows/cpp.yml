@@ -389,7 +389,7 @@ jobs:
 
   review:
     if: always() && github.event_name == 'workflow_dispatch'
-    needs: [cpp, boundaries, embedded, ftlc]
+    needs: [cpp, boundaries, embedded, ftlc, distribution, dim]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -400,11 +400,19 @@ jobs:
         with:
           pattern: cpp-evidence-*
           path: review
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: unix-*
+          path: review
+      - uses: actions/download-artifact@v4
+        with:
+          name: dim-switch
+          path: review/dim-switch
       - name: Report switch blockers without changing a release channel
         shell: bash
         run: |
           shopt -s nullglob
-          python -B cpp/release_check.py review/*/cpp-evidence --report switch-review.json || test -s switch-review.json
+          python -B cpp/release_check.py review/*/cpp-evidence --delivery review --report switch-review.json || test -s switch-review.json
           python -c 'import json; d=json.load(open("switch-review.json")); print("## C++ candidate review"); print("\n".join("- "+b for b in d["blockers"]) or "Ready for release review")' >> "$GITHUB_STEP_SUMMARY"
       - name: Require complete matching release evidence on all five platforms
         run: |

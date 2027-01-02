@@ -84,8 +84,9 @@ def tarred(name, files):
             archive.addfile(entry, BytesIO(data))
 
 
-def wheel(out, version, tag, binaries, notices):
-    version += ".dev0+cpp"
+def wheel(out, version, tag, binaries, notices, rc=None):
+    sdk_version = version
+    version += ".dev0+cpp" if rc is None else f"rc{rc}+cpp"
     stem = "rutis_host-" + version
     meta = stem + ".dist-info/"
     name = out / f"{stem}-py3-none-{tag}.whl"
@@ -94,7 +95,7 @@ def wheel(out, version, tag, binaries, notices):
     files[meta + "METADATA"] = (
         f"Metadata-Version: 2.1\nName: rutis-host\nVersion: {version}\n"
         "Summary: Local C++ candidate\nLicense: MIT\nRequires-Python: >=3.12\n"
-        f"Requires-Dist: rutis=={version.split('.dev')[0]}\n\n").encode()
+        f"Requires-Dist: rutis=={sdk_version}\n\n").encode()
     files[meta + "WHEEL"] = (
         "Wheel-Version: 1.0\nGenerator: rutis-local\nRoot-Is-Purelib: false\n"
         f"Tag: py3-none-{tag}\n").encode()
@@ -107,9 +108,9 @@ def wheel(out, version, tag, binaries, notices):
     return name
 
 
-def node_packages(out, version, platform_id, binaries, notices):
+def node_packages(out, version, platform_id, binaries, notices, rc=None):
     sources = ROOT/"node/rutis-host"
-    version += "-cpp.0"
+    version += "-cpp.0" if rc is None else f"-rc.{rc}"
     os_name,cpu,*abi = platform_id.split("-")
     module = "@arcships/rutis-host-" + platform_id
     binary = out / f"rutis-host-{platform_id}-{version}.tgz"
@@ -145,12 +146,16 @@ def node_packages(out, version, platform_id, binaries, notices):
     return binary,cli
 
 
-def package(stage, out, profile=None):
+def package(stage, out, profile=None, *, rc=None, expected_host=None):
+    if rc is not None and (type(rc) is not int or rc <= 0 or expected_host is None):
+        raise ValueError("RC rehearsal requires a positive sequence and a previously tested host")
     stage = stage.resolve(strict=True)
     out = out.resolve()
     if out == stage or stage in out.parents:
         raise ValueError("use a separate package destination")
     binaries, notices = inputs(stage)
+    if expected_host is not None and sha256(binaries[EXE]).hexdigest()!=expected_host:
+        raise ValueError("distribution does not match the tested host")
     if profile:
         if sys.platform!="linux" or not {"OpenSSL-LICENSE","COPYING3","COPYING.RUNTIME"} <= notices.keys():
             raise ValueError("Linux distribution requires static OpenSSL and GCC notices")
@@ -163,12 +168,13 @@ def package(stage, out, profile=None):
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as work:
         tmp = Path(work)
-        plain = tmp / ("rutis-host-" + version + "-cpp-" + system + (".zip" if WINDOWS else ".tar.gz"))
+        flavor = "-cpp-" if rc is None else f"-rc.{rc}-"
+        plain = tmp / ("rutis-host-" + version + flavor + system + (".zip" if WINDOWS else ".tar.gz"))
         files = {"bin/"+k:v for k,v in binaries.items()}
         files.update({"share/rutis/"+k:v for k,v in notices.items()})
         (zipped if WINDOWS else tarred)(plain, files)
-        packages = [plain, wheel(tmp, version, tag, binaries, notices),
-                    *node_packages(tmp, version, system, binaries, notices)]
+        packages = [plain, wheel(tmp, version, tag, binaries, notices, rc),
+                    *node_packages(tmp, version, system, binaries, notices, rc)]
         result = dict(target=system, host=sha256(binaries[EXE]).hexdigest(), files={
             item.name:sha256(item.read_bytes()).hexdigest() for item in packages})
         for item in packages:

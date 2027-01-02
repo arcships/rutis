@@ -11,6 +11,7 @@ import zipfile
 from xml.etree.ElementTree import ParseError
 
 import acceptance as audit
+import distribution_audit as dist
 
 REVIEW = Path(__file__).with_name("release-review.json")
 # Matches the five supported product platforms in package.yml. The Linux
@@ -96,11 +97,13 @@ def check_install(target, binaries, consumer):
     return binaries[exe]
 
 
-def check_channels(target, host, directory):
+def check_channels(target, host, directory, profile=None, licenses=None):
     """Recheck the actual workflow artifacts without extracting or executing them."""
     system,arch = target.split("-")
     platform = {"windows":"win32", "linux":"linux", "macos":"darwin"}[system]+"-"+arch
     exe = "rutis-host.exe" if system=="windows" else "rutis-host"
+    if profile=="musl":
+        platform += "-musl"
     packages = directory/"packages"
     proof = read(directory/"channels.json")
     manifest = read(packages/"runtime.json")
@@ -110,12 +113,20 @@ def check_channels(target, host, directory):
             and manifest=={k:proof[k] for k in ("host","files","target")},
             "incomplete or mismatched channel installation")
     version = read(audit.ROOT/"node/rutis-host/package.json")["version"]
+    # Both local rehearsal numbers must have been installed, not merely renamed.
+    planned = [dict(npm=f"{version}-rc.{i}",pip=f"{version}rc{i}+cpp",
+                    archive=f"rutis-host-{version}-rc.{i}-{platform}"+(".zip" if system=="windows" else ".tar.gz"))
+               for i in (1,2)]
+    require(proof["rehearsal"]==planned and proof["rejected_before_pack"] is True,
+            "offline RC sequence missing or an incompatible input was packed")
     sdk = "rutis-"+version+"-py3-none-any.whl"
     require(proof["python_sdk"]=={sdk:hashlib.sha256((directory/"wheels"/sdk).read_bytes()).hexdigest()},
             "wrong Python SDK wheel")
     stem = "rutis_host-"+version+".dev0+cpp"
     suffix = {"windows":"win_amd64","linux":"linux_"+("x86_64" if arch=="x64" else "aarch64"),
               "macos":r"macosx_[0-9]+_0_"+("x86_64" if arch=="x64" else "arm64")}[system]
+    if profile in ("gnu","musl"):
+        suffix = dist.linux_tag(profile,"x86_64" if arch=="x64" else "aarch64")
     wheels = [n for n in manifest["files"] if re.fullmatch(re.escape(stem)+"-py3-none-"+suffix+r"\.whl",n)]
     require(len(wheels)==1,"wrong wheel tag for "+target)
     expected = {
@@ -135,11 +146,83 @@ def check_channels(target, host, directory):
             with zipfile.ZipFile(path) as z:
                 require(z.namelist().count(member)==1,"missing or duplicate host in "+name)
                 image = z.read(member)
+                for notice,data in (licenses or {}).items():
+                    require(z.read(stem+".dist-info/"+notice)==data,"wrong wheel license")
         else:
             with tarfile.open(path,"r:gz") as tar:
                 require(tar.getnames().count(member)==1 and tar.getmember(member).isfile(),"missing or duplicate host in "+name)
                 image = tar.extractfile(member).read()
+                for notice,data in (licenses or {}).items():
+                    prefix = "package/" if name.endswith(".tgz") else "share/rutis/"
+                    require(tar.extractfile(prefix+notice).read()==data,"wrong package license")
+                if profile in ("gnu","musl") and name.endswith(".tgz"):
+                    npm = json.load(tar.extractfile("package/package.json"))
+                    require(npm["libc"]==["glibc" if profile=="gnu" else "musl"] and
+                            npm["name"]=="@arcships/rutis-host-"+platform,"wrong npm ABI")
         require(hashlib.sha256(image).hexdigest()==host,"different host in "+name)
+
+
+def check_distribution(directory, revision, profile, cpu, tested=None):
+    report = read(directory/"distribution.json")
+    require((report["revision"],report["profile"],report["cpu"])==(revision,profile,cpu),
+            "wrong revision, target or CPU")
+    ffi = "librutis_ffi." + ("dylib" if profile=="macos" else "so")
+    images = report["images"]
+    require(set(images)=={"rutis-host",ffi}, "missing Unix image")
+    for name,image in images.items():
+        dist.validate(profile,cpu,image)
+        require(SHA.fullmatch(image["sha256"]) and (tested is None or tested[name]==image["sha256"]),
+                "distribution used a different "+name)
+    host = images["rutis-host"]["sha256"]
+    lib = images[ffi]["sha256"]
+    file = directory/"embedding.tar.gz"
+    require(report["embedding"] == hashlib.sha256(file.read_bytes()).hexdigest(),"embedding archive changed")
+    with tarfile.open(file,"r:gz") as z:
+        notices = {"LICENSE","OpenSSL-LICENSE"}
+        if profile!="macos":
+            notices.update({"COPYING3","COPYING.RUNTIME"})
+        names = {"lib/"+ffi,"include/rutis_ffi.h","share/rutis/manifest.json"}|{"share/rutis/"+n for n in notices}
+        require(set(z.getnames())==names and len(z.getnames())==len(names)
+                and all(m.isfile() and m.size for m in z),"incomplete embedding archive")
+        require(hashlib.sha256(z.extractfile("lib/"+ffi).read()).hexdigest()==lib,"embedding library mismatch")
+        for name,path in [("include/rutis_ffi.h","crates/rutis-ffi/include/rutis_ffi.h"),
+                          ("share/rutis/manifest.json","crates/rutis-ops/manifest.json")]:
+            require(z.extractfile(name).read().replace(b"\r\n",b"\n") ==
+                    (audit.ROOT/path).read_bytes().replace(b"\r\n",b"\n"),"wrong embedding interface")
+        licenses = {n:z.extractfile("share/rutis/"+n).read() for n in notices}
+    require(b"Apache License" in licenses["OpenSSL-LICENSE"],"missing OpenSSL notice")
+    if profile!="macos":
+        receipt = read(directory/"client.json")
+        client = receipt["clients"]["python"]
+        require(receipt["state"]=="complete" and receipt["platform"]=="linux" and receipt["library"]==lib
+                and client["cycles"]==2 and client["cleanups"]==4 and client["survivors"]==0,
+                "wrong or incomplete Linux embedding run")
+    arch = "x64" if cpu=="x86_64" else "arm64"
+    check_channels(("macos-" if profile=="macos" else "linux-")+arch, host, directory, profile, licenses)
+    return host
+
+
+DIM_REVISION = "f6ea5e1414ecf4941f20fdfa0c94aaed5b912035"
+
+
+def check_dim(proof, host):
+    require(proof["dim"]==DIM_REVISION and proof["state"]=="complete" and proof["source_unchanged"] is True
+            and proof["rust_tools_on_path"] is False and proof["sqlite"]=="ok" and proof["rejected_exit"]==1,
+            "incomplete Dim recovery")
+    locked = proof["locked"]
+    require(locked["candidate"]==host and locked["legacy"]!=host and all(SHA.fullmatch(locked[path]) for path in (
+        "Cargo.lock","runtime/package-lock.json","runtime/native-sharing/go.sum","runtime/python-requirements.txt",
+        "npm/branch-services.d.ts","npm/plugin.d.ts","rutis.json","legacy","candidate","go")),"wrong Dim binaries or locks")
+    original, upgraded, restored = proof["npm_locks"]
+    require(original==restored==locked["runtime/package-lock.json"] and SHA.fullmatch(upgraded)
+            and original!=upgraded, "Dim npm lock was not upgraded and restored")
+    phases = proof["phases"]
+    session = phases["legacy"]["session"]
+    require(isinstance(session,str) and session and set(phases)=={"legacy","candidate","rollback","cold"},
+            "missing Dim service phase")
+    for name,row in phases.items():
+        require(row==dict(phase=name,session=session,branch="main",drained=True,contract=1,
+                          target={"providerId":"local","modelId":"pp-ocr"}),"different Dim session or service")
 
 
 def check_soak(host, soak):
@@ -209,7 +292,7 @@ def check_grid(binaries, directory):
             coverage == {item["case"] for item in events["CASES"]}, "incomplete SDK coverage")
 
 
-def inspect(directories):
+def inspect(directories, delivery=None):
     registry = audit.load()
     reviews = decisions(registry, read(REVIEW))
     errors = []
@@ -222,7 +305,10 @@ def inspect(directories):
             require(target not in results, "duplicate "+target)
             consumer = read(directory/"consumer.json")
             host = check_install(target, binaries, consumer)
-            check_channels(target, host, directory)
+            if target.startswith("macos-"):
+                check_distribution(directory,source["revision"],"macos","arm64" if target=="macos-arm64" else "x86_64",binaries)
+            else:
+                check_channels(target, host, directory)
             check_soak(host, read(directory/"soak.json"))
             if (directory/"cutover.json").exists():
                 check_rollback(host, consumer["rust_plugin"], read(directory/"cutover.json"))
@@ -237,6 +323,22 @@ def inspect(directories):
         except (OSError,ValueError,KeyError,TypeError,AttributeError,ParseError,
                 tarfile.TarError,zipfile.BadZipFile,EOFError) as exc:
             errors.append(f"{directory.parent.name}/{directory.name} ({exc})")
+    distributions = {}
+    if delivery is None:
+        errors.append("portable GNU/musl builds and live Dim switch")
+    else:
+        for suffix,cpu in (("","x86_64"),("-arm","aarch64")):
+            for profile in ("gnu","musl"):
+                key = cpu+"-"+profile
+                folder = delivery/("unix-ubuntu-24.04"+suffix+"-"+profile)
+                try:
+                    distributions[key] = check_distribution(folder,source["revision"],profile,cpu)
+                except (OSError,ValueError,KeyError,TypeError,AttributeError,tarfile.TarError,zipfile.BadZipFile,EOFError) as exc:
+                    errors.append(f"{key} ({exc})")
+        try:
+            check_dim(read(delivery/"dim-switch/dim.json"), distributions["x86_64-gnu"])
+        except (OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
+            errors.append(f"Dim switch ({exc})")
     if not bindings:
         errors.append("six installed binding lifecycles")
     if not grid:
@@ -244,7 +346,7 @@ def inspect(directories):
     if not rollback:
         errors.append("locked rollback drill")
     errors.extend(target+" evidence" for target in TARGETS if target not in results)
-    return dict(**source, platforms=results, evidence_errors=errors, pending_reviews=reviews,
+    return dict(**source, platforms=results, distributions=distributions, evidence_errors=errors, pending_reviews=reviews,
                 blockers=reviews+errors, ready_for_review=not (reviews or errors))
 
 
@@ -252,8 +354,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence", type=Path, nargs="*", help="one full evidence directory per platform")
     parser.add_argument("--report",type=Path)
+    parser.add_argument("--delivery",type=Path,help="download root for unix-* and dim-switch artifacts")
     args = parser.parse_args()
-    result = inspect(args.evidence)
+    result = inspect(args.evidence,args.delivery)
     if args.report:
         args.report.write_text(json.dumps(result,indent=2)+"\n",encoding="utf8")
     if result["blockers"]:

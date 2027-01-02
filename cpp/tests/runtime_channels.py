@@ -120,11 +120,50 @@ def run(stage, artifacts, wheels, work, profile=None):
     prove(installed/platform/"bin"/pkg.EXE,"node",installed/cli/"bin/rutis-host.mjs")
     execute(*flags, "uninstall", cli, platform)
     assert not (installed/cli).exists() and not (installed/platform).exists()
+    # Exercise the local candidate numbering and each package manager's upgrade
+    # path with the identical tested image. Neither rehearsal can publish.
+    rejected = work/"rejected"
+    try:
+        pkg.package(stage,rejected,profile,rc=1,expected_host="0"*64)
+    except ValueError as exc:
+        assert "tested host" in str(exc) and not rejected.exists()
+    else:
+        raise AssertionError("untested release was staged")
+    versions = []
+    for number in (1,2):
+        folder = work/f"rc-{number}"
+        draft = pkg.package(stage,folder,profile,rc=number,expected_host=expected["host"])
+        assert draft["host"] == expected["host"]
+        wheel, = folder.glob("*.whl")
+        execute(*pip,"install","--no-index",wheel)
+        execute(*pip,"check")
+        pip_version = execute(python,"-c","from importlib.metadata import version; print(version('rutis-host'))")
+        assert pip_version.endswith(f"rc{number}+cpp")
+        prove(bin_dir/pkg.EXE)
+        execute(*flags, "install", *sorted(folder.glob("*.tgz")))
+        meta = json.loads((installed/cli/"package.json").read_bytes())
+        assert meta["private"] and meta["version"].endswith(f"-rc.{number}")
+        assert meta["dependencies"][platform] == json.loads((installed/platform/"package.json").read_bytes())["version"]
+        prove(installed/platform/"bin"/pkg.EXE,"node",installed/cli/"bin/rutis-host.mjs")
+        bundle, = folder.glob("*.zip" if pkg.WINDOWS else "*.tar.gz")
+        if pkg.WINDOWS:
+            with zipfile.ZipFile(bundle) as z:
+                z.extractall(archive)
+        else:
+            with tarfile.open(bundle) as tar:
+                tar.extractall(archive,filter="data")
+        prove(archive/"bin"/pkg.EXE)
+        versions.append(dict(npm=meta["version"],pip=pip_version,archive=bundle.name))
+    execute(*flags,"uninstall",cli,platform)
+    execute(*pip,"uninstall","-y","rutis-host")
+    shutil.rmtree(archive)
+    assert not (installed/cli).exists() and not (installed/platform).exists()
+    assert all(not (bin_dir/name).exists() for name in pkg.inputs(stage)[0])
     execute(*pip,"uninstall","-y","rutis")
     assert all(digest(app/key)==value for key,value in old.items())
     print("PASS offline npm launcher, native platform package, uninstall, project intact",flush=True)
     return dict(state="complete", **expected, data_intact=True, rust_tools_on_path=False,
-                python_sdk={sdk.name:digest(sdk)},
+                python_sdk={sdk.name:digest(sdk)},rehearsal=versions,rejected_before_pack=True,
                 calls={"pip":42,"npm":42,"archive":42},removed=True)
 
 

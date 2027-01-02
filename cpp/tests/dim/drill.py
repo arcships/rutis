@@ -67,6 +67,33 @@ def serving(root, binary, env):
         assert child.returncode==0,child.returncode
 
 
+def install_locked(runtime, work, packages, expected, env, *, upgrade):
+    """Use a separate copy so npm ci can replace node_modules with the app still running."""
+    work.mkdir(exist_ok=True)
+    for name in ("package.json", "package-lock.json"):
+        shutil.copyfile(runtime/name, work/name)
+    lock = work/"package-lock.json"
+    original = json.loads(lock.read_bytes())["packages"]
+    npm = shutil.which("npm", path=env["PATH"])
+    flags = ["--ignore-scripts","--offline","--no-audit","--no-fund"]
+    if upgrade:
+        sources = sorted(packages.glob("*.tgz"))
+        assert len(sources) == 2
+        sp.run([npm, "install", *flags, "--package-lock-only", "--save-dev", *sources],
+               cwd=work, env=env, check=True, timeout=45)
+    fingerprint = digest(lock)
+    sp.run([npm, "ci", *flags], cwd=work, env=env, check=True, timeout=45)
+    current = json.loads(lock.read_bytes())["packages"]
+    assert digest(lock) == fingerprint
+    for name in (original.keys() | current.keys()) - {""}:
+        if not name.startswith("node_modules/@arcships/rutis-host"):
+            assert original[name] == current[name], name
+    host = work/"node_modules/@arcships/rutis-host-linux-x64/bin/rutis-host"
+    assert digest(host) == digest(expected)
+    assert (fingerprint != digest(runtime/"package-lock.json")) == upgrade
+    return host, fingerprint
+
+
 def exercise(dim, binaries, candidate, root):
     runtime=dim/"runtime"
     js=runtime/"node_modules/@arcships"
@@ -76,6 +103,7 @@ def exercise(dim, binaries, candidate, root):
     assert "C++" in sp.check_output([candidate,"--version"],text=True)
     for f in ("probe.py","session_plugin.py"):
         shutil.copyfile(HERE/f,root/f)
+    shutil.copyfile(runtime/"package.json",root/"package.json")
     (root/"plugins").symlink_to(runtime/"plugins",target_is_directory=True)
     (root/"node_modules").symlink_to(runtime/"node_modules",target_is_directory=True)
     py=Path(os.environ["DIM_TEST_PYTHON"])
@@ -97,6 +125,8 @@ def exercise(dim, binaries, candidate, root):
         return {**{name:digest(dim/name) for name in LOCKS},"rutis.json":digest(project),
                 "legacy":digest(previous),"candidate":digest(candidate),"go":digest(sharing)}
     before=hashes()
+    packages = binaries.parent/"unix/packages"
+    work = root/"installed"
     responses={}
     app=sp.Popen([binaries/"transport_flow","--ignored","--exact","foreign_rows::rutis_distribution_switch",
                   "--nocapture"],env=env,cwd=dim/"crates/dim-app-server")
@@ -114,19 +144,22 @@ def exercise(dim, binaries, candidate, root):
         with serving(root,previous,env) as host:
             invoke("legacy",host)
         try:
-            with serving(root,candidate,env) as host:
+            upgraded, new_lock = install_locked(runtime,work,packages,candidate,env,upgrade=True)
+            with serving(root,upgraded,env) as host:
                 invoke("candidate",host)
                 rejected=root/"bad.json"
                 rejected.write_text(json.dumps({**config,"rows":[{"id":"bad","name":"py:missing_dim_candidate"}]}))
-                bad=sp.run([candidate,"check",rejected,"--strict"],cwd=root,env=env,
+                bad=sp.run([upgraded,"check",rejected,"--strict"],cwd=root,env=env,
                            capture_output=True,text=True,timeout=30)
                 assert bad.returncode==1 and "missing_dim_candidate" in bad.stdout+bad.stderr, (bad.returncode,bad.stdout,bad.stderr)
-                assert host.poll() is None and (root/"active").resolve()==candidate
+                assert host.poll() is None and (root/"active").resolve()==upgraded
         finally:
             select(root,previous)
+        restored, old_lock = install_locked(runtime,work,packages,previous,env,upgrade=False)
+        select(root,restored)
         for phase in ("rollback","cold"):
-            assert (root/"active").resolve()==previous
-            with serving(root,previous,env) as host:
+            assert (root/"active").resolve()==restored
+            with serving(root,restored,env) as host:
                 invoke(phase,host)
         assert app.wait(45)==0
     finally:
@@ -138,6 +171,7 @@ def exercise(dim, binaries, candidate, root):
         assert db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
     assert not sp.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=dim)
     return dict(state="complete", dim=DIM, locked=before, rejected_exit=bad.returncode,
+                npm_locks=[before["runtime/package-lock.json"],new_lock,old_lock],
                 phases=responses, sqlite="ok", source_unchanged=True, rust_tools_on_path=False,
                 app_server="Dim Rust", external_host="Rust -> C++ -> Rust -> Rust")
 

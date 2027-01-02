@@ -44,6 +44,43 @@ class ReviewTests(unittest.TestCase):
             item["approval"] = ""
             self.assertTrue(any(item["id"] in s for s in gate.decisions(book,review)))
 
+    def test_distribution_is_bound_to_the_target_and_abi(self):
+        check = gate.dist.validate
+        def links(*deps, versions=(), paths=()):
+            return dict(needed=deps, versions=versions, search_paths=paths)
+        check("macos","arm64",links("/usr/lib/libSystem.B.dylib", "/usr/lib/libc++.1.dylib"))
+        for bad in ("/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/libcrypto.dylib",
+                    "@rpath/libssl.dylib", "/usr/lib/../local/libssl.dylib"):
+            self.assertRaises(ValueError,check,"macos","arm64",links(bad))
+        check("musl","aarch64",links("libc.musl-aarch64.so.1"))
+        self.assertRaises(ValueError,check,"musl","aarch64",links("libc.musl-x86_64.so.1"))
+        check("gnu","x86_64",links("libc.so.6",versions=["GLIBC_2.17"]))
+        check("gnu","aarch64",links("libc.so.6",versions=["GLIBC_2.28"]))
+        for bad in (links("libc.so.6",versions=["GLIBC_2.38"]),links("libc.so.6",versions=["GLIBCXX_3.4.32"]),
+                    links("libc.so.6",versions=["GLIBC_2.17"],paths=["/tmp"]),
+                    links("libc.so.6","libssl.so.3",versions=["GLIBC_2.17"]),
+                    links("libc.so.6","libstdc++.so.6",versions=["GLIBC_2.17"]),links("libc.so.6")):
+            self.assertRaises(ValueError,check,"gnu","x86_64",bad)
+        self.assertEqual(gate.dist.linux_tag("gnu","x86_64"),"manylinux_2_17_x86_64")
+        self.assertEqual(gate.dist.linux_tag("musl","aarch64"),"musllinux_1_2_aarch64")
+
+    def test_dim_requires_one_live_session_and_exact_distribution(self):
+        files = ("legacy","go","Cargo.lock","runtime/package-lock.json","runtime/native-sharing/go.sum",
+                 "runtime/python-requirements.txt","npm/branch-services.d.ts","npm/plugin.d.ts","rutis.json")
+        phases = {name:dict(phase=name,session="session",branch="main",drained=True,contract=1,
+                            target={"providerId":"local","modelId":"pp-ocr"})
+                  for name in ("legacy","candidate","rollback","cold")}
+        trial = dict(dim=gate.DIM_REVISION,state="complete",source_unchanged=True,rust_tools_on_path=False,
+                     npm_locks=[LIB,HOST,LIB],sqlite="ok",rejected_exit=1,locked=dict(candidate=HOST,**dict.fromkeys(files,LIB)),phases=phases)
+        gate.check_dim(trial, HOST)
+        for changes in (dict(dim="other"),dict(locked={}),dict(npm_locks=[LIB,LIB,LIB]),
+                        dict(npm_locks=[LIB,HOST,HOST]),dict(rust_tools_on_path=True),dict(sqlite="error"),
+                        dict(source_unchanged=False),dict(rejected_exit=139),dict(phases={}),
+                        dict(phases={**phases,"cold":{**phases["cold"],"session":"other"}})):
+            with self.assertRaises((ValueError,KeyError)):
+                gate.check_dim({**trial,**changes}, HOST)
+        self.assertRaises(ValueError,gate.check_dim,trial,PLUGIN)
+
     def test_package_must_match_both_tested_binaries(self):
         pair = {"rutis-host.exe":HOST,"rutis_ffi.dll":LIB}
         trial = dict(system=dict(os="win32",arch="AMD64"), state="complete", removed=True,
@@ -83,14 +120,18 @@ class ReviewTests(unittest.TestCase):
             manifest = dict(target="linux-x64",host=host,files={f.name:sha(f.read_bytes()) for f in output.iterdir()})
             def receipts(**changes):
                 record = dict(**manifest,python_sdk={sdk:sha(b"sdk")},removed=True,state="complete",
-                              data_intact=True,rust_tools_on_path=False,calls=dict(pip=42,npm=42,archive=42))
+                              data_intact=True,rust_tools_on_path=False,calls=dict(pip=42,npm=42,archive=42),
+                              rejected_before_pack=True,rehearsal=[
+                                  dict(npm=f"{version}-rc.{i}", pip=f"{version}rc{i}+cpp",
+                                       archive=f"rutis-host-{version}-rc.{i}-linux-x64.tar.gz") for i in (1,2)])
                 (folder/"channels.json").write_text(json.dumps({**record,**changes}))
                 (output/"runtime.json").write_text(json.dumps(manifest))
             check = lambda:gate.check_channels("linux-x64",host,folder)
             receipts()
             check()
             for changed in (dict(removed=False),dict(rust_tools_on_path=True),dict(calls={"pip":42}),
-                            dict(data_intact=False),dict(python_sdk={}),dict(state="incomplete")):
+                            dict(data_intact=False),dict(python_sdk={}),dict(state="incomplete"),
+                            dict(rehearsal=[]),dict(rejected_before_pack=False)):
                 receipts(**changed)
                 self.assertRaises(ValueError,check)
             receipts()
