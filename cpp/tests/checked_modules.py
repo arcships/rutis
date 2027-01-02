@@ -18,6 +18,12 @@ BAD = {
     "void x(PairZ& p,int n){while(n--)ztestForward(p);}": "use of moved field",
     "V& x(){PairZ p{};return ztestBorrow(p);}": "borrowed result escapes",
     "int* f(int* x){return x;} int* x(){int a;return f(&a);}": "borrowed result escapes",
+    "void publish(int*& out){int a;out=&a;}": "borrowed storage would outlive its owner",
+    "void publish(int** out){int a;*out=&a;}": "borrowed storage would outlive its owner",
+    "struct Bag{int* link;};void give(Bag& out,int& x){out.link=&x;} void publish(Bag& out){int a;give(out,a);}":
+        "borrowed storage would outlive its owner",
+    "struct Bag{int* link;};Bag x(){int a=1;Bag b{&a};return b;}": "borrowed storage would outlive its owner",
+    "struct Bag{int* link;};Bag x(){int a=1;return Bag{&a};}": "borrowed storage would outlive its owner",
     "void y(PairZ p){} void x(PairZ& p){ztestForward(p);y(p);}": "use of moved field",
     "struct W{V c;PairZ z;}; void x(W& w,rutis::Module& ctx){ztestForward(w.z);ctx.reply(w.z.a);}":
         "use of moved field",
@@ -64,6 +70,10 @@ void plugin(rutis::Module& ctx){ctx.reply(ctx.integer(same()+change()));}
         assert build(source,new)[0]==initial
         print("PASS incremental = clean native image, (reused, generated)", first,second,third,flush=True)
         build(source+PRELUDE+"""
+struct Bag {int* link;};
+Bag make(int& x){Bag b{};b.link=&x;return b;}
+void give(Bag& out,int& x){out.link=&x;}
+int good(){int a=3;Bag b{};give(b,a);return *b.link;}
 void x(PairZ& p,rutis::Module& ctx){
     ztestForward(p);ctx.reply(p.b);p.a=ctx.integer(2);ctx.reply(p.a);ctx.decimal(p.a);
 }
@@ -81,6 +91,7 @@ void plugin(rutis::Module& ctx){
         ctx.version(1);
         ctx.provide("heap","read");
         ctx.provide("heap","damage");
+        ctx.provide("heap","integer");
         ctx.graph_field("Node","count","integer");
         ctx.graph_field("Node","next","ref:Node");
         ctx.graph_field("Node","alias","ref:Node");
@@ -109,6 +120,7 @@ void plugin(rutis::Module& ctx){
         auto result=ctx.args(ctx.integer(ctx.number(ctx.get(again,"count"))+extra()),ctx.get(back,"count"));
         ctx.reply(result);
     }
+    if(ctx.method("integer")) ctx.reply(ctx.integer(ctx.number(ctx.arg(0))));
     if(ctx.method("damage")){
         auto g=ctx.state();
         auto a=ctx.node(g,"a");
@@ -132,6 +144,9 @@ def graph(root,cfg,edit,call,send,backend):
     v2=v2.replace("ctx.reply(result);",'ctx.append(result,ctx.get(b,"bonus"));ctx.reply(result);')
     current=edit(file,v2)
     assert call("heap.read")==[43,7,9]
+    assert call("heap.integer",19)==19
+    bad=send("heap.integer","not a number")
+    assert not bad["ok"] and "expected integer" in bad["error"],bad
     failure=send("heap.damage")
     assert not failure["ok"] and "dangling or mistyped" in failure["error"],failure
     assert call("heap.read")==[43,7,9]

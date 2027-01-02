@@ -47,7 +47,7 @@ void use(PairZ& p,rutis::Module& ctx) {
 }
 ```
 
-把最后一行改成 `ctx.reply(p.a);`，编译器报 `rutis: use of moved field in 'p' at byte 0`。重新赋值后可读。返回指向局部存储的借用会报 `rutis: borrowed result escapes local storage in 'x'`（函数名为 `x`）。把字符串传给 `ctx.number` 会报 `rutis: incompatible value kind for Module::number`。外层宿主可能只显示 `compile-error`。动态类型在调用时验证，错误示例为 `expected integer`。新版拒绝后旧实例继续服务。
+把最后一行改成 `ctx.reply(p.a);`，编译器报 `rutis: use of moved field in 'p' at byte 0`。重新赋值后可读。返回指向局部存储的借用会报 `rutis: borrowed result escapes local storage in 'x'`（函数名为 `x`）。把字符串传给 `ctx.number` 会报 `rutis: incompatible value kind for Module::number`。通过输出参数、字段或聚合返回值把短生命周期地址写给外层时会报 `rutis: borrowed storage would outlive its owner`。外层宿主可能只显示 `compile-error`。动态类型在调用时验证，错误示例为 `expected integer`。新版拒绝后旧实例继续服务。
 
 在 `ctx.defining()` 分支声明快照结构。下面的第二版把旧字段 `count` 改为 `score`，添加默认值为 9 的 `bonus`。数值、布尔值和空引用默认值用 JSON 字面量，字符串默认值直接传文本。引用允许空值。
 
@@ -72,7 +72,7 @@ PASS cyclic graph, alias, defaults, rename, failed save and rollback
 
 ## 验证边界
 
-- [Contracts.lean](Contracts.lean) 证明半开区间冲突、偏移链、分支合并、重新赋值、借用逃逸判定、已知和延迟类型检查。生成的 [C++ 判定函数](../src/contracts.hpp) 用于 [FTLC](../ftlc/ownership.inc) 与 [宿主](../src/module.cpp)。分支合并保留可能已移动的范围。循环检查两轮。递归引用、调用层数超过 64 或单个入口超过百万次表达式访问会被拒绝。间接调用、特殊别名、指针算术、并发数据竞争和完整 C++ 语义没有证明。
+- [Contracts.lean](Contracts.lean) 证明半开区间冲突、偏移链、分支合并、重新赋值、借用逃逸判定、已知和延迟类型检查。生成的 [C++ 判定函数](../src/contracts.hpp) 用于 [FTLC](../ftlc/ownership.inc) 与 [宿主](../src/module.cpp)。分支合并保留可能已移动的范围。按调用栈深度检查输出参数与聚合载荷，证明多级存储的传递性和最大深度合并规则。循环检查两轮。块内提前结束的生命周期、间接写入和较复杂的别名链仍可能漏检或误报。递归引用、调用层数超过 64 或单个入口超过百万次表达式访问会被拒绝。间接调用、特殊别名、指针算术、并发数据竞争和完整 C++ 语义没有证明。
 - [增量后端](../ftlc/incremental.inc) 每次重做模块前端检查和链接。仅复用完整键一致、无重定位的单块整数叶函数。每个宿主至多缓存 8 个模块，每个最多 1 MiB。缓存存在内存中，经私有目录交给随包编译器。证明假设缓存条目来自同一确定性后端、键完整且内容可信，给出逐函数和整批选择与干净生成等价。真实机器码另做字节对照。
 - [迁移](../src/module_graph.inc) 的 Lean 模型证明载荷转换成功时保留 ID 和边，转换失败时保留原图。字段按旧身份对应。TLC 穷举 3 个节点各 1 条出边的全部图及分步迁移和读取交错。实际迁移支持多条边。原生对象地址、任意指针、文件句柄、插件自行写入的新图均在拓扑证明之外。
 - 受信部分包括 FTLC 的解析、降级、实参映射和机器码生成，C++ 的控制流遍历、缓存键构造、图序列化与提交，以及 Lean 表达式到 C++ 的打印器。CI 比对生成头、执行原生判定穷举和行为测试。重新生成用 `lean --run cpp/verification/Contracts.lean > cpp/src/contracts.hpp`。不一致会报 `contracts.hpp differs from Contracts.lean`。

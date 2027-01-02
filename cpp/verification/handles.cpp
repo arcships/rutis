@@ -24,7 +24,7 @@ int main() {
     for (unsigned a=0;a<9;++a) for (unsigned b=0;b<9;++b) {
         auto accepts=a==b || (a==4 && b==3);
         if (rule::accepts(a,b)!=accepts || rule::deferred(a,b)!=(!b || accepts) ||
-            rule::unique(a,b)!=(!a && !b) || rule::linked(a,b)!=(a==1 && b==1) ||
+            rule::outlives(a,b)!=(a<b) || rule::unique(a,b)!=(!a && !b) || rule::linked(a,b)!=(a==1 && b==1) ||
             rule::escapes(a,b)!=(a==1 && b==1) ||
             rule::pick(a,b)!=((!a && b==1) || (a==1 && !b))) return 2;
         for (unsigned c=0;c<9;++c) for (unsigned d=0;d<9;++d) {

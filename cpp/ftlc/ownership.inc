@@ -22,10 +22,26 @@ struct Place {
 struct Value {
     Place at;
     unsigned tag=0;
+    unsigned depth=0;
 };
 struct Flow {
     Vec<Place> moved;
     Vec<Value> types;
+    Vec<Value> borrows;
+    unsigned depth(Place p) const {
+        unsigned result=0;
+        for (auto& b:borrows)
+            if (b.at.intersects(p) && result<b.depth) result=b.depth;
+        return result;
+    }
+    void borrow(Place p,unsigned lifetime) {
+        if (!p.root || !lifetime) return;
+        for (auto& b:borrows) if (b.at.contains(p) && p.contains(b.at)) {
+            if (b.depth<lifetime) b.depth=lifetime;
+            return;
+        }
+        borrows.push_back({p,0,lifetime});
+    }
     void read(Place p,SrcLoc where) const {
         for (const auto& m:moved) if (m.intersects(p))
             fatal(where,"rutis: use of moved field in '{}' at byte {}",interner().name(p.root->name),p.lo);
@@ -36,6 +52,8 @@ struct Flow {
     }
     void write(Place p,unsigned tag) {
         if (!p.root) return;
+        for (usize i=borrows.size();i>0;--i)
+            if (p.contains(borrows[i-1].at)) borrows.erase(borrows.begin()+i-1);
         for (usize i=moved.size();i>0;--i)
             if (p.contains(moved[i-1])) moved.erase(moved.begin()+i-1);
         for (usize i=types.size();i>0;--i)
@@ -43,6 +61,7 @@ struct Flow {
         if (tag) types.push_back({p,tag});
     }
     void join(const Flow& other) {
+        for (auto b:other.borrows) borrow(b.at,b.depth);
         for (auto p:other.moved) {
             bool known=false;
             for (auto q:moved) if (q.contains(p)) known=true;
@@ -109,7 +128,10 @@ struct Frame {
     void output(Value value,SrcLoc loc) {
         if (rule::escapes(indirect(fn->ty->base),value.at.root && value.at.frame==level))
             fatal(loc,"rutis: borrowed result escapes local storage in '{}'",interner().name(fn->name));
+        if (value.depth && rule::outlives(level-1,value.depth))
+            fatal(loc,"rutis: aggregate result contains a local borrow");
         if (returned) {
+            if (result.depth<value.depth) result.depth=value.depth;
             if (result.tag!=value.tag) result.tag=0;
             if (!result.at.contains(value.at) || !value.at.contains(result.at)) result.at={};
         } else result=value;
@@ -151,11 +173,17 @@ struct Frame {
             for (usize i=0;i<args.size() && i<target->params.size();++i) {
                 auto param=target->params[i];
                 if (indirect(param->ty)) child.bindings.push_back({param,args[i]});
-                else state.write(child.local(param).at,args[i].tag);
+                else {
+                    auto place=child.local(param).at;
+                    state.write(place,args[i].tag);
+                    state.borrow(place,args[i].depth);
+                }
             }
             child.stmt(target->body);
             out=child.result;
             if (!indirect(target->ty->base)) out.at={};
+            for (usize i=state.borrows.size();i>0;--i)
+                if (state.borrows[i-1].at.frame==child.level) state.borrows.erase(state.borrows.begin()+i-1);
             for (usize i=state.moved.size();i>0;--i)
                 if (state.moved[i-1].frame==child.level) state.moved.erase(state.moved.begin()+i-1);
             for (usize i=state.types.size();i>0;--i)
@@ -163,7 +191,9 @@ struct Frame {
         }
         if (sret && !args.empty()) {
             if (!out.tag && !module(name)) out.tag=state.type(args[0].at);
+            if (out.depth<state.depth(args[0].at)) out.depth=state.depth(args[0].at);
             state.write(args[0].at,out.tag);
+            state.borrow(args[0].at,out.depth);
         }
         return out;
     }
@@ -188,6 +218,16 @@ struct Frame {
         case E::Cast:return expr(e->a,address);
         case E::Comma:expr(e->a);return expr(e->b,address);
         case E::Call:v=invoke(e);break;
+        case E::Desig:return expr(e->a,address);
+        case E::InitList:{
+            for (auto item:e->cargs()) {
+                auto child=expr(item);
+                if (item && indirect(item->ty) && child.depth<child.at.frame)
+                    child.depth=child.at.frame;
+                if (v.depth<child.depth) v.depth=child.depth;
+            }
+            return v;
+        }
         case E::Assign:{
             auto dest=expr(e->a,true);
             auto rhs=expr(e->b);
@@ -197,9 +237,13 @@ struct Frame {
                 bindings.push_back({e->a->var,rhs});
                 return rhs;
             }
+            if (e->a && indirect(e->a->ty) && rhs.depth<rhs.at.frame) rhs.depth=rhs.at.frame;
+            if (dest.at.root && rule::outlives(dest.at.frame,rhs.depth))
+                fatal(e->loc,"rutis: borrowed storage would outlive its owner");
             state.write(dest.at,rhs.tag);
+            state.borrow(dest.at,rhs.depth);
             if (dest.at.root && interner().name(dest.at.root->name)=="__ret") output(rhs,e->loc);
-            return {dest.at,rhs.tag};
+            return {dest.at,rhs.tag,rhs.depth};
         }
         case E::Cond:{
             expr(e->a);
@@ -210,6 +254,7 @@ struct Frame {
             auto no=expr(e->c,address);
             state.join(branch);
             if (yes.tag!=no.tag) yes.tag=0;
+            if (yes.depth<no.depth) yes.depth=no.depth;
             if (!yes.at.contains(no.at) || !no.at.contains(yes.at)) {
                 if (no.at.frame==level) yes.at=no.at;
                 else if (yes.at.frame!=level) yes.at={};
@@ -224,6 +269,9 @@ struct Frame {
         }
         if (!address && v.at.root) {
             state.read(v.at,e->loc);
+            if (e->ty && (indirect(e->ty) || e->ty->kind==K::Struct || e->ty->kind==K::Array)) {
+                if (v.depth<state.depth(v.at)) v.depth=state.depth(v.at);
+            } else v.depth=0;
             if (e->xvalue || e->moved) state.moved.push_back(v.at);
         }
         return v;

@@ -219,8 +219,8 @@ void plugin(rutis::Module& ctx) {
         print("PASS call-scoped handles, reload, invalid signed values and multiple pages",flush=True)
         from checked_modules import graph,compiler
         backend=info["modules"]["counter"]["backend"]
-        def send(target):
-            p.stdin.write(json.dumps(dict(op="call",target=target,args=[]))+"\n")
+        def send(target,*args):
+            p.stdin.write(json.dumps(dict(op="call",target=target,args=args))+"\n")
             p.stdin.flush()
             return json.loads(read()[7:])
         graph(root,cfg,edit,call,send,backend)
