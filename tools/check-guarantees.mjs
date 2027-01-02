@@ -207,7 +207,9 @@ function bindings(english) {
       return '[' + name + '](../' + source.slice(4) + ')'
     })
     const issue = '[#' + entry.issue + '](https://github.com/arcships/rutis/issues/' + entry.issue + ')'
-    const pending = entry.difference && !entry.approval ? (english ? ' · decision pending' : ' · 差异待决') : ''
+    const pending = !entry.difference ? '' : entry.approval
+      ? ' · [' + (english ? 'approved difference' : '已确认差异') + '](' + entry.approval + ')'
+      : (english ? ' · decision pending' : ' · 差异待决')
     lines.push('| ' + q + id + q + ' | ' + (english ? entry.en : entry.zh) + ' | ' + links.join(' · ') + ' | ' + issue + pending + ' |')
   }
   const marker = '<!-- generated from docs/guarantees.json -->'

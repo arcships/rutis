@@ -2,6 +2,7 @@
 import argparse
 from base64 import urlsafe_b64encode
 import gzip
+import distribution_audit
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -19,7 +20,7 @@ WINDOWS = sys.platform == "win32"
 EXE = "rutis-host.exe" if WINDOWS else "rutis-host"
 
 
-def target(image):
+def target(image, profile=None):
     # A native Python and a native build are required. Do not mislabel cross
     # builds or promise compatibility with an untested Linux libc baseline.
     arch = platform.machine().lower()
@@ -30,6 +31,8 @@ def target(image):
             return "win32-x64", "win_amd64"
     if sys.platform == "linux" and image[:6] == b"\x7fELF\x02\x01":
         if arch == {62:"x86_64",183:"aarch64"}.get(int.from_bytes(image[18:20],"little")):
+            if profile:
+                return ("linux-x64" if arch=="x86_64" else "linux-arm64") + ("-musl" if profile=="musl" else ""), distribution_audit.linux_tag(profile,arch)
             return ("linux-x64" if arch == "x86_64" else "linux-arm64"), "linux_" + arch
     if sys.platform == "darwin" and image[:4] == b"\xcf\xfa\xed\xfe":
         if arch == {7:"x86_64",12:"aarch64"}.get(image[4]):
@@ -50,7 +53,8 @@ def inputs(stage):
         if rel == "bin/" + EXE or (WINDOWS and re.fullmatch(
                 r"bin/(?:lib(?:ssl|crypto|eay)|ssleay)[\w.-]*\.dll", rel, re.I)):
             binaries[path.name] = path.read_bytes()
-        elif rel in ("share/rutis/LICENSE", "share/rutis/OpenSSL-LICENSE"):
+        elif rel in ("share/rutis/LICENSE", "share/rutis/OpenSSL-LICENSE",
+                     "share/rutis/COPYING.RUNTIME", "share/rutis/COPYING3"):
             notices[path.name] = path.read_bytes()
         else:
             raise ValueError("use a fresh --component Runtime prefix, unexpected " + rel)
@@ -106,7 +110,7 @@ def wheel(out, version, tag, binaries, notices):
 def node_packages(out, version, platform_id, binaries, notices):
     sources = ROOT/"node/rutis-host"
     version += "-cpp.0"
-    os_name,cpu = platform_id.split("-")
+    os_name,cpu,*abi = platform_id.split("-")
     module = "@arcships/rutis-host-" + platform_id
     binary = out / f"rutis-host-{platform_id}-{version}.tgz"
     cli = out / f"rutis-host-{version}.tgz"
@@ -115,7 +119,10 @@ def node_packages(out, version, platform_id, binaries, notices):
                           sort_keys=True).encode() + b"\n"
     files = {"package/bin/"+k:v for k,v in binaries.items()}
     files.update({"package/"+k:v for k,v in notices.items()})
-    files["package/package.json"] = manifest(module,os=[os_name],cpu=[cpu])
+    libc = {}
+    if os_name=="linux" and "COPYING.RUNTIME" in notices:
+        libc = {"libc":["musl" if abi else "glibc"]}
+    files["package/package.json"] = manifest(module,os=[os_name],cpu=[cpu],**libc)
     if not WINDOWS:
         forwarder = out/"npm-signal-group.node"
         subprocess.run(["sh",sources/"scripts/build-signal-group.sh",forwarder],check=True,timeout=90)
@@ -123,22 +130,32 @@ def node_packages(out, version, platform_id, binaries, notices):
     tarred(binary, files)
     # Use the same JS entry point as the release train. The application
     # supplies its locked Node runner separately in this offline preview.
+    launcher = (sources/"bin/rutis-host.mjs").read_bytes()
+    if abi:
+        key = b"@arcships/rutis-host-${platform}"
+        if launcher.count(key)!=2:
+            raise ValueError("check musl launcher against current Node entry point")
+        launcher = launcher.replace(key, key+b"-musl")
     tarred(cli, {
         "package/LICENSE":notices["LICENSE"],
-        "package/bin/rutis-host.mjs":(sources/"bin/rutis-host.mjs").read_bytes(),
+        "package/bin/rutis-host.mjs":launcher,
         "package/package.json":manifest("@arcships/rutis-host",bin={"rutis-host":"bin/rutis-host.mjs"},
                                          dependencies={module:version},engines={"node":">=22"}),
     })
     return binary,cli
 
 
-def package(stage, out):
+def package(stage, out, profile=None):
     stage = stage.resolve(strict=True)
     out = out.resolve()
     if out == stage or stage in out.parents:
         raise ValueError("use a separate package destination")
     binaries, notices = inputs(stage)
-    system,tag = target(binaries[EXE])
+    if profile:
+        if sys.platform!="linux" or not {"OpenSSL-LICENSE","COPYING3","COPYING.RUNTIME"} <= notices.keys():
+            raise ValueError("Linux distribution requires static OpenSSL and GCC notices")
+        distribution_audit.inspect(stage/"bin"/EXE,profile,platform.machine().lower())
+    system,tag = target(binaries[EXE], profile)
     version = json.loads((ROOT/"node/rutis-host/package.json").read_bytes())["version"]
     line = subprocess.check_output([stage/"bin"/EXE,"--version"],text=True,timeout=15)
     if line.strip() != f"rutis-host {version}-experimental (C++, protocol 5)":
@@ -166,5 +183,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", type=Path, help="trusted prefix from cmake --install --component Runtime")
     parser.add_argument("out", type=Path)
+    parser.add_argument("--linux-abi", choices=("gnu","musl"))
     args = parser.parse_args()
-    print(json.dumps(package(args.stage,args.out),indent=2))
+    print(json.dumps(package(args.stage,args.out,args.linux_abi),indent=2))

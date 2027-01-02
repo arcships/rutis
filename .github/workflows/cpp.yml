@@ -33,6 +33,26 @@ permissions:
   contents: read
 
 jobs:
+  distribution:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        abi: [gnu, musl]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: bash cpp/distribution/linux.sh "${{ matrix.abi }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unix-${{ matrix.os }}-${{ matrix.abi }}
+          path: target/${{ matrix.abi }}/evidence/
+          if-no-files-found: error
+
   boundaries:
     runs-on: ubuntu-latest
     strategy:
@@ -141,11 +161,15 @@ jobs:
         run: |
           headers="$(node -p 'require("node:path").resolve(process.execPath, "../../include/node")')"
           test -f "$headers/node_api.h"
-          cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON -DRUTIS_NODE_HEADERS="$headers" -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          sh cpp/distribution/tls.sh "$RUNNER_TEMP/rutis-tls"
+          cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON -DRUTIS_NODE_HEADERS="$headers" -DRUTIS_BUNDLED_OPENSSL="$RUNNER_TEMP/rutis-tls"
       - if: runner.os != 'macOS'
         run: cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON
       - run: cmake --build target/cpp --config Release --parallel 3
       - run: cmake --install target/cpp --config Release --prefix target/rutis-cpp
+      - name: Verify system-only macOS dependencies and archive the C ABI
+        if: runner.os == 'macOS'
+        run: python -B cpp/distribution_audit.py target/rutis-cpp macos target/cpp-evidence "$GITHUB_SHA"
       - name: Install locked Node dependencies for the staged bindings and rollback drill
         if: matrix.os == 'macos-15' || (github.event_name == 'workflow_dispatch' && runner.os == 'Windows')
         run: npm ci --prefix target/rutis-cpp/share/rutis/bindings/node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund

@@ -32,8 +32,8 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run(stage, artifacts, wheels, work):
-    expected = pkg.package(stage, artifacts)
+def run(stage, artifacts, wheels, work, profile=None):
+    expected = pkg.package(stage, artifacts, profile)
     target = expected["target"]
     for file, sha in expected["files"].items():
         assert digest(artifacts/file) == sha
@@ -134,6 +134,7 @@ def main():
     parser.add_argument("artifacts", type=Path)
     parser.add_argument("--wheels", type=Path, required=True, help="local rutis Python SDK wheels")
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--linux-abi", choices=("gnu","musl"))
     args = parser.parse_args()
     if not __debug__:
         parser.error("enable assertions")
@@ -142,7 +143,7 @@ def main():
         args.report.write_text('{"state":"incomplete"}\n', encoding="utf8")
     with tempfile.TemporaryDirectory(prefix="rutis local channels ") as tmp:
         result = run(args.stage.resolve(strict=True), args.artifacts.resolve(),
-                     args.wheels.resolve(strict=True), Path(tmp))
+                     args.wheels.resolve(strict=True), Path(tmp),args.linux_abi)
     if args.report:
         args.report.write_text(json.dumps(result,indent=2)+"\n",encoding="utf8")
 
