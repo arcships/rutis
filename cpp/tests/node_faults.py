@@ -182,9 +182,90 @@ def drop_reply(root):
         assert not errors,errors
     print("PASS provider committed before reply loss, single failure, no replay, new generation usable",flush=True)
 
+def history(root):
+    """Send old frames after revocation, then reuse the logical name with a fresh wire key."""
+    path=project(root,"history")
+    (path/"probe.py").write_text("""
+from rutis import define_plugin
+def apply(ctx,cfg):
+    def mark(what):
+        with open("steps","a") as f: print(what,cfg["n"],file=f)
+    mark("start")
+    ctx.effect(lambda:mark("stop"))
+plugin=define_plugin(apply,config={"type":"object","properties":{"n":{"type":"integer"}}})
+""")
+    def steps():
+        return (path/"steps").read_text().splitlines() if (path/"steps").exists() else []
+    doc={"id":"hub","runtimes":PY,"listen":[PORT],"rows":[LISTEN]}
+    with running(path,doc) as (p,info):
+        url="ws://"+info["listeners"]["public"]+"/rutis"
+        with inbound(url) as ws:
+            send(ws,dict(hello("watch"),capabilities=["node","chunked","value-map"]))
+            assert recv(ws)["version"]==5
+            reply(ws,recv(ws))
+            seq=0
+            def invoke(method,args,fail=False,typed=False):
+                nonlocal seq
+                seq+=1
+                key="watch:"+str(seq)
+                send(ws,{"op":"invoke","target":"","method":method,"path":[],"id":key,
+                         "args":args if typed else {"type":"data","value":args}})
+                while True:
+                    answer=recv(ws)
+                    if answer["op"]=="release": continue
+                    if answer["op"]=="invoke":
+                        assert answer["method"]!="services.announce",answer
+                        reply(ws,answer)
+                        continue
+                    assert answer["id"]==key and answer["op"]==("throw" if fail else "return"),answer
+                    return answer
+            def announce(version):
+                fields={k:{"type":"data","value":v} for k,v in
+                        dict(version=version,name="epoch",plugin="provider",shape={"get":"sync"}).items()}
+                fields["service"]={"type":"reference","value":{"id":version,"kind":"object","home":False,"origin":[]}}
+                invoke("services.announce",{"type":"list","value":[{"type":"record","value":fields}]},typed=True)
+            invoke("link.offers",[{"version":1,"families":["services"],"since":{"services":1}}])
+            announce(2)
+            service(p,"epoch")
+            invoke("services.withdraw",[{"name":"epoch","version":4}])
+            until(p,lambda s:"epoch" not in s["services"])
+            announce(3)
+            invoke("services.withdraw",[{"name":"epoch","version":2}])
+            assert "epoch" not in request(p,"status")["services"]
+            announce(5)
+            service(p,"epoch")
+            invoke("services.withdraw",[{"name":"epoch","version":4}])
+            assert "epoch" in request(p,"status")["services"]
+            invoke("services.withdraw",[{"name":"epoch","version":6}])
+            until(p,lambda s:"epoch" not in s["services"])
+            print("PASS stale announcement and withdrawal preserve the latest service epoch",flush=True)
+            invoke("rows.schema",["missing:probe"],fail=True)
+            invoke("rows.load",["bad","missing:probe",{}],fail=True)
+            invoke("rows.update",["unknown",{}],fail=True)
+            invoke("rows.unload",["old"])
+            invoke("rows.schema",["py:probe"])
+            def load(key,n,fail=False):
+                invoke("rows.load",[key,"py:probe",{"n":n},[],[],[],{"id":"same"}],fail=fail)
+            load("old",1,True)
+            assert not steps(),steps()
+            load("current",2)
+            load("current",2,True)
+            invoke("rows.update",["current",{"n":"bad"}],fail=True)
+            assert steps()==["start 2"],steps()
+            invoke("rows.unload",["current"])
+            load("fresh",3)
+            invoke("rows.unload",["current"])
+            invoke("rows.update",["current",{"n":4}],fail=True)
+            assert steps()==["start 2","stop 2","start 3"],steps()
+        until(p,lambda s:not s["connections"]["devices"]["peers"])
+        assert steps()==["start 2","stop 2","start 3","stop 3"],steps()
+        print("PASS describe load update unload late key and disconnect cleanup",flush=True)
+
+
 if __name__=="__main__":
     with tempfile.TemporaryDirectory(prefix="rutis node faults ") as tmp:
         root=Path(tmp)
         reorder(root)
+        history(root)
         for version in (2,4): legacy(root,version)
         drop_reply(root)

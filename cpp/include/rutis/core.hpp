@@ -30,6 +30,8 @@ struct ListenerOptions {
     bool async_only=false;
     // A synchronous-only callback must not suspend to drive a waterfall.
     bool sync_only=false;
+    // Match any event beginning with this name, in the same ordered snapshot.
+    bool prefix=false;
 };
 using EventRoute = std::function<Json(const Json&,const EventNext&)>;
 using EventHandler = std::function<Json(const Json&)>;

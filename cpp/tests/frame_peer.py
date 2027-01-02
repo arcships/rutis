@@ -66,11 +66,16 @@ def answer(req):
         rows[name]=row
         if name=="a":
             invoke("events.on",dict(id="a1",row=row,name="test",kind="any"))
+            if Path("end-before-load").exists():
+                invoke("rows.ended",row,"ended before load reply")
+                invoke("events.on",dict(id="stale",row=row,name="test",kind="any"))
         elif name=="b":
             invoke("events.on",dict(id="b1",row=row,name="cleanup",kind="any"))
             invoke("service","probe\0"+dict(labels)["probe"],"b-service",1)
     elif method=="fire":
-        if args[0]=="hung":
+        if args[0]=="loading":
+            pass
+        elif args[0]=="hung":
             dispatch(rows["b"],"test","emit")
             invoke("rows.ended",rows["a"],"retire in flight")
         elif args[0]=="off":

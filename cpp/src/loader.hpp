@@ -249,6 +249,7 @@ struct ProjectState {
 struct CustomLink;
 struct NodeDirectory {
     Names reserved;
+    std::set<std::pair<std::string,std::string>> revoked;
     std::string npm_default;
     std::map<unsigned,std::shared_ptr<CustomLink>> channels;
     std::map<Session*,Link> links;

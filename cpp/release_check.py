@@ -11,6 +11,7 @@ import zipfile
 from xml.etree.ElementTree import ParseError
 
 import acceptance as audit
+from verification import gate as protocols
 import distribution_audit as dist
 
 REVIEW = Path(__file__).with_name("release-review.json")
@@ -71,6 +72,7 @@ def platform_report(directory, registry, source):
     require(report["total_ctest"] == len(cases) and not audit.inventory_issues(inventory, cases),
             "CTest inventory differs from report")
     require(ABI <= cases.keys(), "missing embedding tests")
+    require(report.get("protocols") == protocols.receipts(cases, audit.result), "missing protocol receipts")
     grade = audit.grade(registry, registry["suites"], cases)
     require(all(report[k] == grade[k] for k in grade), "report does not match test receipts")
     require(all(r["status"] == "passed" for r in grade["promises"]), "incomplete promise coverage")
@@ -346,7 +348,14 @@ def inspect(directories, delivery=None):
                 tarfile.TarError,zipfile.BadZipFile,EOFError) as exc:
             errors.append(f"{directory.parent.name}/{directory.name} ({exc})")
     distributions = {}
+    models = {}
+    if delivery is not None:
+        try:
+            models = protocols.verify_models(delivery)
+        except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
+            errors.append(f"TLC evidence ({exc})")
     if delivery is None:
+        errors.append("TLC evidence")
         errors.append("portable GNU/musl builds and live Dim switch")
     else:
         for suffix,cpu in (("","x86_64"),("-arm","aarch64")):
@@ -368,7 +377,7 @@ def inspect(directories, delivery=None):
     if not rollback:
         errors.append("locked rollback drill")
     errors.extend(target+" evidence" for target in TARGETS if target not in results)
-    return dict(**source, platforms=results, distributions=distributions, evidence_errors=errors, pending_reviews=reviews,
+    return dict(**source, platforms=results, protocols=models, distributions=distributions, evidence_errors=errors, pending_reviews=reviews,
                 blockers=reviews+errors, ready_for_review=not (reviews or errors))
 
 

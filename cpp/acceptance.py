@@ -150,7 +150,7 @@ def source_id():
                     "crates/rutis-bridge/src/runtime/testing", "crates/rutis-ffi/include",
                     "crates/rutis-ops/manifest.json", "crates/rutis-loader/tests/fixtures",
                     "crates/rutis-host/tests/config/test_command.rs", ".github/workflows/cpp.yml",
-                    "tests/fixtures/persisted", "specs/config-schema", "tools/check-guarantees.mjs")
+                    "tests/fixtures/persisted", "specs", "tools/check-guarantees.mjs")
     for rel in sorted(set(files.split("\0"))):
         source = ROOT / rel
         if not rel or not source.is_file() or rel.startswith("cpp/archive/"):
@@ -290,6 +290,14 @@ def main():
     for name, reason in incompatible.items():
         evidence["checks"][name]["reason"] = reason
     issues = inventory_issues(inventory, cases)
+    if args.all and args.tier == "full":
+        from verification import gate
+        try:
+            command = commands.get("protocols", [])
+            gate.require(command and Path(command[0]).stem == "rutis-protocols", "missing protocol executable")
+            info["protocols"] = gate.receipts(cases, result)
+        except (OSError, KeyError, ValueError) as exc:
+            issues["protocols"] = str(exc)
     if info["binaries"] != binaries(inventory):
         issues["binaries"] = "the host or embedding library changed during the test"
     if info["sources_sha256"] != source_id()["sources_sha256"]:

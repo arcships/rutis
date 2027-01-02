@@ -100,6 +100,20 @@ void Host::Impl::disconnected(const std::string& id,const std::string& reason) {
     r.at=Clock::now()+wait;
     std::cerr << "retrying in " << wait.count()/1000.0 << "s\n";
 }
+void Host::revoke_peer(const std::string& route,const std::string& endpoint) {
+    auto& routes=impl_->project_state.current.routes;
+    auto it=routes.find(route);
+    if (endpoint.empty() || it==routes.end() || (!it->second.custom && it->second.listener.empty()))
+        throw std::invalid_argument("expected a listening route and peer ID");
+    auto& nodes=impl_->nodes;
+    nodes.revoked.emplace(route,endpoint);
+    for (auto& [s,l]:nodes.links) if (l.route==route && s->endpoint==endpoint) {
+        s->fault="peer revoked";
+        nodes.remote_dirty=true;
+    }
+    // If the owner is in a callback, the next safe poll reconciles the rows.
+    if (nodes.remote_dirty) impl_->sync_links();
+}
 void Host::Impl::detach(Session* s) {
     auto& l=nodes.links.at(s);
     std::erase_if(bus.listeners,[s](auto& item){return item.session==s;});
@@ -110,6 +124,7 @@ void Host::Impl::detach(Session* s) {
         } else std::cerr << l.route << ": disconnected " << s->endpoint << " (" << s->fault << ")\n";
     }
     if (s->fault=="replaced by a new connection") s->channel().close_session(4002);
+    else if (nodes.revoked.contains({l.route,s->endpoint})) s->channel().close_session(4003);
     else if (l.config.custom) s->channel().close_session(s->fault.empty() ? 1000 : 4003);
     nodes.links.erase(s);
 }
@@ -124,6 +139,13 @@ void Host::Impl::attach(net::Result result) {
         [this,key](auto& target,auto& method,auto& args) {
             return dispatch(*wire_state.sessions.at(key).session,target,method,args);
         },[this](Millis ms){pump(ms);},hello);
+    auto admit=[&] {
+        if (nodes.revoked.contains({route,endpoint})) {
+            result.stream->close_session(4003);
+            throw std::runtime_error("peer revoked");
+        }
+    };
+    admit();
     // Authentication and the complete hello precede takeover. Unload the
     // old generation before the new controller can use its row keys.
     for (auto& [s,l] : nodes.links) if (l.route==route && s->endpoint==endpoint) {
@@ -131,6 +153,7 @@ void Host::Impl::attach(net::Result result) {
         nodes.remote_dirty=true;
     }
     if (nodes.remote_dirty) sync_links();
+    admit(); // Cleanup may have revoked the waiting replacement.
     project_state.changing=true;
     struct Reset { bool& busy; ~Reset(){busy=false;} } reset{project_state.changing};
     auto s=peer.get();

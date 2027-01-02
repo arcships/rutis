@@ -76,3 +76,28 @@ The counts vary by source and target. Installation tests for pip, npm and archiv
 - The [incremental backend](../ftlc/incremental.inc) runs the full module front end and linker. It reuses relocation-free single-block integer leaves with identical full keys. Each host retains at most eight modules of up to 1 MiB each and stages entries in private directories for the bundled compiler. The single-function and batch equivalence proofs assume valid entries from a deterministic backend, complete keys and trusted contents. Tests compare real machine code byte for byte.
 - For [migration](../src/module_graph.inc) Lean proves preservation of node IDs and edges on payload conversion and retention of the old graph on failure. Edges correspond by previous field identity. TLC explores all graphs of three nodes with one outgoing edge each, including interleavings of staged migration and reads. The implementation supports multiple edges. Native addresses, arbitrary pointers, file handles and graphs rewritten by plugin code are outside the topology theorem.
 - The trusted base includes FTLC parsing, lowering, argument mapping and machine code generation, C++ traversal, key construction, serialization and commit, and the Lean expression printer. CI compares generated headers, checks native predicates exhaustively on small domains and tests behavior. Regenerate with `lean --run cpp/verification/Contracts.lean > cpp/src/contracts.hpp`. A mismatch reports `contracts.hpp differs from Contracts.lean`.
+
+## Protocol checks for a C++ release
+
+**Host maintainers** run the [nine original Rust protocol families](../../specs) with Java 21 and TLC 1.7.4. The release workflow pins the jar and runs every configuration, including all mutations. Keep each `expected.txt` and [implementation binding](bindings.tsv) in sync. From the repository root, with an existing full CMake build and Lean 4.19.0 on PATH, run
+
+```sh
+python -B cpp/verification/protocols.py /path/to/tla2tools.jar target/tla
+python -B cpp/verification/check.py /path/to/tla2tools.jar --report target/tla/native.json
+python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-evidence
+```
+
+Example output from TLC and the native checks follows. State counts of failing runs can vary with exploration order.
+
+```text
+PASS call-lifecycle/call-healthy ok expected ok states=1155 exit=0
+PASS call-lifecycle/call-mut-late-reply-twice violated:SettlesAtMostOnce expected violated:SettlesAtMostOnce states=229 exit=12
+PASS NativeTransaction/cancel violated:Drained
+PASS CallCompletion/retry violated:Once
+```
+
+**Release reviewers** get one log per configuration, action names, input digests and a summary in `switch-review.json`. For example, a missing executable yields `missing protocol executable` in `ctest_issues.protocols`. The 240 cases include 109 clean runs and 131 counterexamples (111 invariant violations, 13 deadlocks, 7 liveness failures). We retain the failing variants as negative controls. Some describe alternative policies. The C++ tests check the intended observable behavior, such as rejecting a wait cycle or completing a call once. Several exploration bounds or mutations can exercise the same regression. The table links to those checks. It provides no proof that C++ refines the models or that every model action replays identically on a live transport.
+
+Each platform must produce passing CTest output for all linked behaviors. [CallCompletion](CallCompletion.tla) covers a throwing callback, a late result, retained cancellation and grant cleanup. [NativeTransaction](NativeTransaction.tla) covers two writers, cancellation before a writer exits, snapshot admission, commit, rejection and retirement. Sibling progress checks that an independent action stays enabled. The release check also requires the image and graph models, the nine C++ mutations and the Lean header checks. The release workflow runs TLC once on Linux, then checks the implementations on Windows x64 and Linux and macOS x64/arm64.
+
+**C++ integrators** may opt into prefix matching with `ListenerOptions::prefix` on `Context::listen`. The default is exact matching. On the owner thread, `host.revoke_peer("pipe","device")` drops that peer and rejects queued and future handshakes on the same listening route with close code 4003. The route remains available to other peers. Revocation lasts until host shutdown. An invalid route or empty peer ID raises `expected a listening route and peer ID`.

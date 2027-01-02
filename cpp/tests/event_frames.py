@@ -13,9 +13,24 @@ def frames(root,mode):
     shutil.copy2(Path(__file__).with_name("frame_peer.py"),root/"rutis.py")
     config={"runtimes":{"py":{"python":sys.executable}},
             "rows":[{"id":"a","name":"py:a"},{"id":"b","name":"py:b"}]}
+    if mode=="loading":
+        (root/"end-before-load").touch()
+        config["rows"].pop(0)
     (root/"rutis.json").write_text(json.dumps(config))
     with running(root) as (p,initial):
         assert len(initial["runtimes"])==1 and initial["services"]["probe"]=="b",initial
+        if mode=="loading":
+            config["rows"].append({"id":"a","name":"py:a"})
+            (root/"rutis.json").write_text(json.dumps(config))
+            failure=request(p,"reload",ok=False)
+            assert "ended before load reply" in str(failure),failure
+            assert "a" not in request(p,"status")["rows"]
+            assert "a1" not in request(p,"call",target="probe.fire",args=[mode])
+            assert "stale" not in request(p,"call",target="probe.calls")
+            counts=request(p,"inspect")["resources"]
+            assert counts["listeners"]==1 and counts["wire_rows"]==1 and counts["pending_failures"]==0,counts
+            print("PASS frames loading",flush=True)
+            return
         assert request(p,"call",target="probe.fire",args=[mode])==[]
         if mode=="off":
             request(p,"call",target="rutis/loader.remove",args=["a"])
@@ -50,7 +65,7 @@ def catalog(root):
     print("PASS catalog warn=0 strict=1 error=1")
 
 if __name__=="__main__":
-    for test in ("ended","failed","off","hung","catalog"):
+    for test in ("loading","ended","failed","off","hung","catalog"):
         with tempfile.TemporaryDirectory(prefix="rutis frames ") as temp:
             if test=="catalog":
                 catalog(Path(temp))

@@ -1,0 +1,241 @@
+group	configuration	expected	implementation	test	receipt
+call-lifecycle	call-healthy	ok	cpp/src/session.cpp#Session::advance	protocols	settlement
+call-lifecycle	call-progress	ok	cpp/src/session.cpp#Session::wait_for	promises	protocol
+call-lifecycle	call-backpressure-before	deadlock	cpp/src/session.cpp#Session::defer_reply	protocols	backlog
+call-lifecycle	call-backpressure-after	ok	cpp/src/session.cpp#Session::defer_reply	protocols	backlog
+call-lifecycle	call-backpressure-limit	ok	cpp/src/session.cpp#Session::defer_reply	protocols	backlog
+call-lifecycle	call-cancel-reply	ok	cpp/src/session.cpp#Session::consume	protocols	cancellation
+call-lifecycle	call-cancel-no-reply	ok	cpp/src/session.cpp#Session::expire_calls	protocols	disconnect
+call-lifecycle	call-gap-cancel-table	violated:CancelledEntriesDrain	cpp/src/session.cpp#Session::expire_calls	protocols	disconnect
+call-lifecycle	call-gap-ack	ok	cpp/src/session.cpp#Session::consume	protocols	cancellation
+call-lifecycle	call-mut-ack-then-reply	violated:NoUnknownCall	cpp/src/session.cpp#Session::consume	protocols	cancellation
+call-lifecycle	call-gap-unknown-late	violated:NoUnknownCall	cpp/src/session.cpp#Session::consume	protocols	cancellation
+call-lifecycle	call-gap-bounded	ok	cpp/src/session.cpp#Session::wait_for	protocols	cancel_bound
+call-lifecycle	call-sync-abandon	ok	cpp/src/session.cpp#Session::wait_for	promises	protocol
+call-lifecycle	call-after-close	ok	cpp/src/session.cpp#Session::consume	protocols	identities
+call-lifecycle	call-pinned-target	ok	cpp/src/references.cpp#References::hold_arguments	protocols	grants
+call-lifecycle	call-arg-release	ok	cpp/src/references.cpp#References::hold_arguments	protocols	grants
+call-lifecycle	call-mut-cancel-closes	violated:CancelKeepsSession	cpp/src/session.cpp#Session::consume	protocols	cancellation
+call-lifecycle	call-mut-late-reply-twice	violated:SettlesAtMostOnce	cpp/src/session.cpp#Session::advance	protocols	settlement
+call-lifecycle	call-mut-late-reply-keeps-grant	violated:GrantsConserved	cpp/src/session.cpp#Session::consume	protocols	cancellation
+call-lifecycle	call-mut-close-leaks	violated:ClosedClearsTables	cpp/src/session.cpp#Session::expire_calls	protocols	disconnect
+call-lifecycle	call-mut-reuse-id	violated:NoIdReuse	cpp/src/session.cpp#Session::consume	protocols	identities
+call-lifecycle	call-mut-reuse-id-settles	violated:OwnReply	cpp/src/session.cpp#Session::begin	protocols	cancellation
+call-lifecycle	call-mut-abandon-drops	violated:AbandonKeepsSession	cpp/src/session.cpp#Session::wait_for	promises	protocol
+call-lifecycle	call-mut-abandon-leaks	violated:AbandonedCallsClean	cpp/src/session.cpp#Session::expire_calls	protocols	disconnect
+call-lifecycle	call-mut-late-frame-acts	violated:SettlesAtMostOnce	cpp/src/session.cpp#Session::consume	protocols	cancellation
+call-lifecycle	call-mut-no-pin	violated:PinnedTarget	cpp/src/references.cpp#References::hold_arguments	protocols	grants
+call-lifecycle	call-mut-release-drops-all	violated:PinnedTarget	cpp/src/references.cpp#References::hold_arguments	protocols	grants
+call-lifecycle	call-mut-arg-leak	violated:ArgRefsReleased	cpp/src/references.cpp#References::hold_arguments	protocols	grants
+call-lifecycle	call-mut-limit-ignored	violated:BacklogBounded	cpp/src/session.cpp#Session::defer_reply	protocols	backlog
+call-lifecycle	call-mut-forget-strict	violated:NoUnknownCall	cpp/src/session.cpp#Session::consume	protocols	cancellation
+call-lifecycle	relay-healthy	ok	cpp/src/references.cpp#References::relay	remote	relay_and_conflict
+call-lifecycle	relay-no-reply	ok	cpp/src/session.cpp#Session::wait_for	promises	cancel_forwarded
+call-lifecycle	relay-progress	ok	cpp/src/references.cpp#References::relay	remote	relay_and_conflict
+call-lifecycle	relay-gap-cancel-table	violated:RelayCancelledEntriesDrain	cpp/src/session.cpp#Session::receive	protocols	disconnect
+call-lifecycle	relay-mut-ack-then-reply	violated:NoStrayReply	cpp/src/session.cpp#Session::consume	protocols	cancellation
+call-lifecycle	relay-mut-cancel-stops	violated:CancelReaches	cpp/src/session.cpp#Session::wait_for	promises	cancel_forwarded
+call-lifecycle	relay-mut-release-leaks	violated:RelayReleasesImport	cpp/src/references.cpp#References::sweep	protocols	grants
+cross-runtime-sync	current-2node	deadlock	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	current-1node	deadlock	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	current-1node-1python	ok	cpp/src/session.cpp#Session::request	cordis-three	Cordis sync
+cross-runtime-sync	current-reentrant	ok	cpp/src/session.cpp#Session::check_wait	protocols	reentry
+cross-runtime-sync	current-norebase	violated:RoutingSound	cpp/src/session.cpp#Path	promises	protocol
+cross-runtime-sync	policy-a-1node	deadlock	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-a-2node	deadlock	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-a-refusals	violated:NoLegitimateRefused	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-bchain-2node	deadlock	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-b-2node	ok	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-b-1node	ok	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-b-nonreentrant	ok	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-b-acts	violated:NeverCycle	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-b-2node-seq	ok	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-b-2node-3roots	ok	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-b-1node-3roots	ok	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-b-2node-depth4	ok	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	current-posts	deadlock	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-b-posts	ok	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	policy-b-posts-node	ok	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits
+cross-runtime-sync	threaded-policy-b	ok	cpp/src/session.cpp#Session::request	cordis-three	Cordis sync
+cross-runtime-sync	unmarked-policy-b	deadlock	cpp/src/session.cpp#Path	promises	protocol
+cross-runtime-sync	bail-policy-b	deadlock	cpp/src/session.cpp#Session::check_wait	events-node-leaf-node	24 bail/wait-cycle
+cross-runtime-sync	waterfall-policy-b	ok	cpp/src/session.cpp#Session::own_waterfall	events-node-python	12 waterfall/sync-wait-cycle
+cross-runtime-sync	bail-recorded	ok	cpp/src/events.cpp#Host::Impl::event	events-python-python	23 bail/call-back-into-waiting-emitter
+cross-runtime-sync	emit-unchained	ok	cpp/src/session.cpp#Session::emit_event	events-python-python	50 emit/does-not-wait
+cross-runtime-sync	host-call	ok	cpp/src/core.cpp#Core::call	native-async	sync_wait
+cross-runtime-sync	before-host-call	ok	cpp/src/core.cpp#Core::call	native-async	sync_wait
+cross-runtime-sync	abandon-policy-b	violated:NoFalseCycle	cpp/src/waits.cpp#WaitGraph::remove	native-async	abandoned
+cross-runtime-sync	hidden-policy-b	violated:ChainRecognised	cpp/src/session.cpp#Session::check_wait	protocols	reentry
+cross-runtime-sync	async-policy-b	violated:NoFalseCycle	cpp/src/session.cpp#Session::check_wait	protocols	reentry
+cross-runtime-sync	async-forgotten-policy-b	ok	cpp/src/session.cpp#Session::check_wait	protocols	reentry
+cross-runtime-sync	async-awaited-policy-b	ok	cpp/src/session.cpp#Session::check_wait	protocols	reentry
+cross-runtime-sync	nested-service	violated:NeverNested	cpp/src/session.cpp#Session::check_wait	protocols	reentry
+cross-runtime-sync	end-session	ok	cpp/src/session.cpp#Session::receive	protocols	disconnect
+cross-runtime-sync	policy-b-workers1	deadlock	cpp/src/core.cpp#Core::call	native-async	sync_wait
+cross-runtime-sync	serial-policy-b	ok	cpp/src/events.cpp#Host::Impl::event	events-python-python	7 serial/first-result
+cross-runtime-sync	parallel-policy-b	ok	cpp/src/session.cpp#Session::finish_parallel	events-python-python	4 parallel/all-ok
+cross-runtime-sync	waterfall-async-policy-b	ok	cpp/src/events.cpp#Host::Impl::event	events-python-python	11 waterfall/chain
+cross-runtime-sync	before-lost-chain	deadlock	cpp/src/session.cpp#Session::check_wait	protocols	reentry
+cross-runtime-sync	cancel-policy-b	ok	cpp/src/session.cpp#Session::wait_for	promises	cancel_forwarded
+cross-runtime-sync	cancel-forward-policy-b	ok	cpp/src/session.cpp#Session::wait_for	promises	cancel_forwarded
+cross-runtime-sync	before-cancel	violated:MarkedWhileRunning	cpp/src/session.cpp#Session::wait_for	promises	cancel_forwarded
+cross-runtime-sync	link-policy-b	deadlock	cpp/src/session.cpp#Session::request	protocols	cross_link
+cross-runtime-sync	link-alone	ok	cpp/src/remote.cpp#Host::Impl::linked_event	events-python-python	83 node/shared-both-ways
+cross-runtime-sync	cross-host	deadlock	cpp/src/session.cpp#Session::request	protocols	cross_link
+event-close	close-healthy	ok	cpp/src/core.cpp#try_cleanup	promises	concurrent_unload
+event-close	close-tree	ok	cpp/src/core.cpp#retire	subtrees	subtrees rounds=1000
+event-close	close-drain	ok	cpp/src/session.cpp#Session::join_events	events-python-python	34 unload/waits-and-cancels
+event-close	close-mut-early-closing	violated:ClosingImpliesMarked	cpp/src/remote.cpp#Host::Impl::visible	event-frames	frames ended
+event-close	close-mut-missed-member	violated:CommittedStaysOut	cpp/src/core.cpp#retire	subtrees	subtrees rounds=1000
+event-close	close-mut-ignores-marker	violated:CommittedStaysOut	cpp/src/events.cpp#Host::Impl::event	event-frames	frames off
+event-close	close-mut-reclose	violated:CleanupOnce	cpp/src/core.cpp#try_cleanup	promises	concurrent_unload
+event-mode-catalog	catalog-healthy	ok	cpp/src/events.cpp#Host::Impl::event	protocols	catalog
+event-mode-catalog	catalog-drain	ok	cpp/src/session.cpp#Session::join_events	event-frames	frames hung
+event-mode-catalog	mut-check-after-start	violated:NoPartialExecOnError	cpp/src/events.cpp#Host::Impl::event	protocols	catalog
+event-mode-catalog	mut-clear-on-invalid	violated:AtomicCatalogValidation	cpp/src/project_config.cpp#invalid event policy	protocols	catalog
+event-mode-catalog	mut-block-framework	violated:FrameworkNeverBlocked	cpp/src/events.cpp#Host::Impl::event	protocols	catalog
+event-mode-catalog	mut-warn-drops-delivery	violated:WarnPreservesDelivery	cpp/src/events.cpp#Host::Impl::event	protocols	catalog
+event-mode-catalog	mut-nonatomic-swap	violated:CatalogFlagInSync	cpp/src/edits.cpp#bus.warned.clear	protocols	catalog
+events	host-defs	ok	cpp/src/events.cpp#Host::Impl::event	events-python-python	0 emit/reaches-all
+events	table-healthy	ok	cpp/src/events.cpp#Host::Impl::event	events-python-python	0 emit/reaches-all
+events	table-multi	ok	cpp/src/events.cpp#Host::Impl::event	events-python-python	62 scope/siblings-share-the-bus
+events	table-causal	ok	cpp/src/events.cpp#Host::Impl::event	events-python-python	37 registration/loaded-row-hears
+events	table-prefix	ok	cpp/src/events.cpp#Host::Impl::event	protocols	prefix_delivery
+events	table-reload	ok	cpp/src/events.cpp#EventBus::subscribe	events-python-python	70 order/update-registers-again
+events	table-end-session	ok	cpp/src/remote.cpp#Host::Impl::visible	event-frames	frames ended
+events	table-sees-all	violated:SeesAll	cpp/src/events.cpp#Host::Impl::event	protocols	snapshots
+events	table-ended	ok	cpp/src/remote.cpp#Host::Impl::visible	event-frames	frames ended
+events	table-restart	ok	cpp/src/events.cpp#EventBus::subscribe	events-python-python	74 disconnect/restart-hears-again
+events	table-order	ok	cpp/src/events.cpp#Host::Impl::event	events-python-python	69 order/registration
+events	table-mut-local-order	violated:OneOrder	cpp/src/events.cpp#Host::Impl::event	events-python-python	69 order/registration
+events	table-mut-out-of-order	violated:WithdrawnStaysOut	cpp/src/remote.cpp#Host::Impl::visible	event-frames	frames ended
+events	table-mut-stale-fast	violated:WithdrawnStaysOut	cpp/src/remote.cpp#Host::Impl::visible	event-frames	frames ended
+events	table-mut-load-reply	violated:RunningRowHeard	cpp/src/events.cpp#Host::Impl::event	events-python-python	37 registration/loaded-row-hears
+events	table-mut-fresh	violated:NoDispatchBeforeElsewhere	cpp/src/events.cpp#Host::Impl::event	protocols	snapshots
+events	table-mut-causal	violated:CausallyAfterCallSees	cpp/src/events.cpp#Host::Impl::event	events-python-python	37 registration/loaded-row-hears
+events	table-mut-prefix	violated:PrefixEntrySeen	cpp/src/events.cpp#Host::Impl::event	protocols	prefix_delivery
+events	table-mut-on-late	violated:RegisteredThenSeen	cpp/src/events.cpp#Host::Impl::event	protocols	snapshots
+events	table-mut-dup-local	violated:OneCallPerEntry	cpp/src/events.cpp#Host::Impl::event	protocols	snapshots
+events	emit-r2a	ok	cpp/src/session.cpp#Session::emit_event	events-python-python	1 emit/order-per-listener
+events	emit-r2b	ok	cpp/src/session.cpp#Session::invoke_incoming	events-python-python	2 emit/order-filtered-then-unfiltered
+events	emit-multi	ok	cpp/src/session.cpp#Session::emit_event	events-python-python	1 emit/order-per-listener
+events	emit-multi-r2b	ok	cpp/src/session.cpp#Session::invoke_incoming	events-python-python	2 emit/order-filtered-then-unfiltered
+events	emit-python-deferred	ok	cpp/src/session.cpp#Session::emit_event	events-python-python	50 emit/does-not-wait
+events	emit-mut-held	violated:EmitOrder	cpp/src/session.cpp#Session::emit_event	events-python-python	1 emit/order-per-listener
+events	emit-mut-reply-async	violated:FastPathByFrame	cpp/src/session.cpp#Session::emit_event	events-python-python	50 emit/does-not-wait
+events	emit-mut-future-reply	violated:EmitOrder	cpp/src/session.cpp#Session::invoke_incoming	events-python-python	2 emit/order-filtered-then-unfiltered
+events	emit-mut-unload	violated:UnloadedRowEmitsNothing	cpp/src/events.cpp#Host::Impl::event	events-python-python	76 unload/in-flight-emit
+events	emit-mut-dead-listener	violated:NoCallToUnloadedListener	cpp/src/remote.cpp#Host::Impl::visible	events-python-python	36 unload/not-called-after
+events	link-healthy	ok	cpp/src/remote.cpp#Host::Impl::linked_event	events-python-python	83 node/shared-both-ways
+events	link-multihop	ok	cpp/src/remote.cpp#Host::Impl::publish_link	remote	relay_and_conflict
+events	link-bare-id	violated:CurrentOffer	cpp/src/remote.cpp#Link::accept_event	node-faults	epochs, delayed offers
+events	link-mut-accept-unlocked	violated:CurrentOffer	cpp/src/remote.cpp#Link::accept_event	node-faults	epochs, delayed offers
+events	link-mut-offer-race	violated:CurrentOffer	cpp/src/remote.cpp#Link::accept_event	node-faults	epochs, delayed offers
+events	link-mut-echo	violated:NoEcho	cpp/src/remote.cpp#Host::Impl::publish_link	remote	relay_and_conflict
+events	link-mut-forward	violated:NoForward	cpp/src/remote.cpp#Host::Impl::publish_link	remote	relay_and_conflict
+managed-timers	timers-timeout-abortable	ok	cpp/src/core.cpp#Context::timeout	managed-py	py once, repeat
+managed-timers	timers-interval-abortable	ok	cpp/src/core.cpp#Context::interval	managed-py	py once, repeat
+managed-timers	timers-timeout-nonabortable	ok	cpp/src/core.cpp#Context::timeout	managed-node	node once, repeat
+managed-timers	timers-interval-nonabortable	ok	cpp/src/core.cpp#Context::interval	managed-node	node once, repeat
+managed-timers	mut-self-cancel-drops-step	violated:NoUseAfterPoolClose	cpp/src/core.cpp#Context::timer	promises	managed_intervals
+managed-timers	mut-no-await-inflight	violated:NoUseAfterPoolClose	cpp/src/core.cpp#Context::timer	promises	managed_intervals
+managed-timers	mut-overlap-tick	violated:NoOverlappingTicks	cpp/src/core.cpp#Context::timer	promises	managed_intervals
+managed-timers	mut-fire-after-unload	violated:NoFireAfterUnload	cpp/src/core.cpp#Context::timer	promises	managed_intervals
+managed-timers	mut-timeout-leaks-stack	violated:CleanDetach	cpp/src/core.cpp#Context::timer	promises	managed_intervals
+peer-rows	peer-healthy	ok	cpp/src/remote.cpp#Host::Impl::plan_links	remote	node_links ws
+peer-rows	peer-failure	ok	cpp/src/links.cpp#Host::Impl::sync_links	providers	remote remote generation
+peer-rows	peer-clean	ok	cpp/src/links.cpp#Host::Impl::detach	node-faults	describe load update
+peer-rows	peer-fresh-keys	ok	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	describe load update
+peer-rows	peer-mut-late-ending	violated:OwnGenerationOnly	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	describe load update
+peer-rows	peer-mut-two-sessions	violated:OneInstanceAtATime	cpp/src/links.cpp#Host::Impl::attach	runtime-takeover	losing RPC fails once
+peer-rows	peer-mut-keep-rows	violated:liveness	cpp/src/links.cpp#Host::Impl::detach	node-faults	describe load update
+peer-rows	peer-mut-service-residue	violated:ServicesFollowRows	cpp/src/links.cpp#Host::Impl::detach	remote	node_links ws
+peer-rows	offers-healthy	ok	cpp/src/remote.cpp#Host::Impl::plan_links	remote	node_links ws
+peer-rows	offers-offline	ok	cpp/src/links.cpp#Host::Impl::sync_links	providers	remote remote generation
+peer-rows	offers-withdraw	ok	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	epochs, delayed offers
+peer-rows	offers-mut-two-offers	violated:EpochWithFamily	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	epochs, delayed offers
+peer-rows	offers-mut-gate-fail	violated:NoFailedRow	cpp/src/links.cpp#Host::Impl::sync_links	providers	remote remote generation
+peer-rows	offers-mut-keep-row	violated:WithdrawalStops	cpp/src/links.cpp#Host::Impl::sync_links	remote	node_links ws
+peer-rows	offers-mut-no-reload	violated:liveness	cpp/src/remote.cpp#Host::Impl::plan_links	remote	node_links ws
+peer-rows	hosted-healthy	ok	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	describe load update
+peer-rows	hosted-mut-cancel	violated:NoOrphan	cpp/src/remote.cpp#Host::Impl::commit_hosted	node-faults	describe load update
+peer-rows	hosted-mut-unload-first	violated:NoOrphan	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	describe load update
+peer-rows	hosted-mut-update	violated:UpdatingLoadedOnly	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	describe load update
+peer-rows	hosted-mut-load-missing	violated:LoadOnlyDescribed	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	describe load update
+peer-rows	hosted-mut-describe	violated:DescribeExact	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	describe load update
+peer-rows	pair-healthy	ok	cpp/src/links.cpp#Host::Impl::attach	remote	node_links wss
+peer-rows	pair-reconnect	ok	cpp/src/links.cpp#Host::Impl::attach	remote	node_links wss
+peer-rows	pair-mut-wait-out	violated:liveness	cpp/src/links.cpp#Host::Impl::attach	remote	devices
+peer-rows	pair-mut-keep-rows	violated:RowsStopOnBreak	cpp/src/links.cpp#Host::Impl::detach	node-faults	describe load update
+peer-rows	pair-mut-answer-before-clean	violated:CleanedBeforeAnswer	cpp/src/links.cpp#Host::Impl::attach	runtime-takeover	losing RPC fails once
+peer-rows	svc-healthy	ok	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	stale announcement
+peer-rows	svc-mut-stale	violated:NoStaleRestore	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	stale announcement
+peer-rows	svc-mut-no-tombstone	violated:NoStaleRestore	cpp/src/remote.cpp#Host::Impl::incoming	node-faults	stale announcement
+remote-lease	lease-healthy	ok	cpp/src/links.cpp#Host::Impl::attach	remote	runtime_lease
+remote-lease	lease-faults	ok	cpp/src/links.cpp#Host::Impl::sync_links	runtime-takeover	losing RPC fails once
+remote-lease	lease-takeover	ok	cpp/src/links.cpp#Host::Impl::attach	remote	runtime_lease
+remote-lease	lease-cleanup-deadline	ok	cpp/src/links.cpp#Host::Impl::sync_links	runtime-takeover	losing RPC fails once
+remote-lease	lease-app-restart	ok	cpp/src/edits.cpp#nodes.dialing.erase	runtime-takeover	losing RPC fails once
+remote-lease	lease-app-restart-3	ok	cpp/src/edits.cpp#nodes.dialing.erase	runtime-takeover	losing RPC fails once
+remote-lease	lease-stop-during-takeover	ok	cpp/src/links.cpp#Host::Impl::sync_links	runtime-takeover	losing RPC fails once
+remote-lease	lease-faults-live	ok	cpp/src/links.cpp#Host::Impl::sync_links	runtime-takeover	losing RPC fails once
+remote-lease	lease-mut-start-before-clean	violated:OneLease	cpp/src/links.cpp#Host::Impl::sync_links	runtime-takeover	losing RPC fails once
+remote-lease	lease-mut-read-old	violated:OldCommandsStayOld	cpp/src/channel.cpp#Channel::receive	channels	memory channels
+remote-lease	lease-mut-stop-keeps-retry	violated:StoppedStaysDown	cpp/src/edits.cpp#nodes.dialing.erase	runtime-takeover	losing RPC fails once
+remote-lease	lease-mut-late-hello	violated:ReadyIsCurrent	cpp/src/links.cpp#Host::Impl::attach	node-faults	outbound old hello
+remote-lease	lease-mut-wait-for-old	violated:liveness	cpp/src/links.cpp#Host::Impl::sync_links	runtime-takeover	losing RPC fails once
+remote-lease	lease-mut-kill-leaves-rows	violated:OneLease	cpp/src/links.cpp#Host::Impl::attach	remote	runtime_lease
+remote-lease	lease-mut-stale-round	violated:RestartIsFresh	cpp/src/links.cpp#Host::Impl::sync_links	runtime-takeover	losing RPC fails once
+remote-lease	lease-mut-start-after-final-stop	violated:FinalStopStaysDown	cpp/src/edits.cpp#nodes.dialing.erase	runtime-takeover	losing RPC fails once
+remote-lease	lease-mut-heartbeat-from-accept	violated:NoHeartbeatBeforeHello	cpp/src/network.cpp#heartbeat timeout	remote	devices
+remote-lease	lease-mut-late-accept	violated:RuntimeStopped	cpp/src/links.cpp#Host::Impl::network	remote	devices
+remote-lease	access-healthy-same	ok	cpp/src/links.cpp#Host::Impl::network	remote	devices
+remote-lease	access-healthy-distinct	ok	cpp/src/links.cpp#Host::Impl::network	remote	devices
+remote-lease	access-lose	ok	cpp/src/links.cpp#Host::Impl::network	remote	devices
+remote-lease	access-all	ok	cpp/src/links.cpp#Host::Impl::network	remote	devices
+remote-lease	access-static-revoke	ok	cpp/src/links.cpp#Host::revoke_peer	channels	revoke preserves registration
+remote-lease	access-faults-live	ok	cpp/src/links.cpp#Host::Impl::network	remote	devices
+remote-lease	access-app-restart	ok	cpp/src/edits.cpp#nodes.dialing.erase	runtime-takeover	losing RPC fails once
+remote-lease	access-mut-accept-before-release	violated:OnePluginSetPerId	cpp/src/links.cpp#Host::Impl::attach	channels	memory channels
+remote-lease	access-mut-stop-keeps-retry	violated:StoppedRoundsStayDown	cpp/src/edits.cpp#nodes.dialing.erase	runtime-takeover	losing RPC fails once
+remote-lease	access-mut-revoke-installs	violated:RevokedStaysOut	cpp/src/links.cpp#Host::revoke_peer	channels	revoke preserves registration
+remote-lease	access-mut-revoke-unregisters	violated:StaysRegistered	cpp/src/links.cpp#Host::revoke_peer	channels	revoke preserves registration
+remote-lease	access-mut-revoke-after-handshake	violated:RevokedStaysOut	cpp/src/links.cpp#Host::revoke_peer	channels	revoke preserves registration
+remote-lease	access-mut-match-by-number	violated:RestartIsFresh	cpp/src/edits.cpp#nodes.dialing.erase	runtime-takeover	losing RPC fails once
+remote-lease	access-mut-final-stop-dials	violated:FinalStopStaysDown	cpp/src/edits.cpp#nodes.dialing.erase	runtime-takeover	losing RPC fails once
+row-lifecycle	row-healthy	ok	cpp/src/bridge.cpp#Host::Impl::apply	providers	cpp cpp generation
+row-lifecycle	row-reconnect	ok	cpp/src/links.cpp#Host::Impl::sync_links	remote	node_links ws
+row-lifecycle	row-cleanup	ok	cpp/src/core.cpp#try_cleanup	promises	concurrent_unload
+row-lifecycle	row-generations	ok	cpp/src/core.cpp#retire	promises	lifecycle
+row-lifecycle	row-services	ok	cpp/src/bridge.cpp#Host::Impl::apply	providers	cpp cpp generation
+row-lifecycle	row-versions	ok	cpp/src/core.cpp#Context::provide	versions	run
+row-lifecycle	row-lease	ok	cpp/src/supervisor.cpp#SessionStore::sweep_releases	session-soak	session-soak
+row-lifecycle	row-host-frames	ok	cpp/src/bridge.cpp#Host::Impl::dispatch	event-frames	frames ended
+row-lifecycle	row-deps	ok	cpp/src/core.cpp#invalidate	promises	lost
+row-lifecycle	row-restart	ok	cpp/src/supervisor.cpp#Host::Impl::supervise	reload-py	stable window
+row-lifecycle	row-runtimes	ok	cpp/src/supervisor.cpp#Host::Impl::supervise	reload-py	stable window
+row-lifecycle	row-coldstart	ok	cpp/src/planner.cpp#Host::Impl::prepare	configuration	admission 172 checks
+row-lifecycle	row-refresh	ok	cpp/src/core.cpp#reconcile	reload-py	independent reload diagnostics
+row-lifecycle	row-updates	ok	cpp/src/core.cpp#begin_update	native-async	updating
+row-lifecycle	row-ended-during-load	ok	cpp/src/bridge.cpp#Host::Impl::dispatch	event-frames	frames loading
+row-lifecycle	row-refusal-scope	ok	cpp/src/core.cpp#Core::retry	lifetime	required generation retry
+row-lifecycle	row-mut-accept-before-clean	violated:NewSessionOnlyAfterSweep	cpp/src/links.cpp#Host::Impl::attach	runtime-takeover	losing RPC fails once
+row-lifecycle	row-mut-accept-before-clean-loads	violated:OneRowPerName	cpp/src/links.cpp#Host::Impl::attach	runtime-takeover	losing RPC fails once
+row-lifecycle	row-mut-read-old	violated:NoRowsAfterSweep	cpp/src/session.cpp#Session::receive	channels	memory channels
+row-lifecycle	row-mut-keyed-by-row	violated:OwnFramesOnly	cpp/src/bridge.cpp#Host::Impl::dispatch	event-frames	frames ended
+row-lifecycle	row-mut-reclean	violated:CleanupOnce	cpp/src/core.cpp#try_cleanup	promises	concurrent_unload
+row-lifecycle	row-mut-keep-rows	violated:liveness	cpp/src/links.cpp#Host::Impl::detach	node-faults	describe load update
+row-lifecycle	row-mut-load-provisional	violated:NoProvisional	cpp/src/planner.cpp#Host::Impl::prepare	configuration	admission 172 checks
+row-lifecycle	row-mut-announce-after-load	violated:ServicesBeforeRunning	cpp/src/core.cpp#applied	architecture	publications
+row-lifecycle	row-mut-allow-clash	violated:OneProviderPerName	cpp/src/core.cpp#install	remote	relay_and_conflict
+row-lifecycle	row-mut-newer-wins	violated:NewerWins	cpp/src/core.cpp#Context::provide	versions	run
+row-lifecycle	row-mut-projection-close	violated:WithdrawBeforeUnload	cpp/src/core.cpp#stop	lifetime	cleanup self=77
+row-lifecycle	row-mut-lease-leak	violated:LeaseWithinRow	cpp/src/supervisor.cpp#SessionStore::sweep_releases	session-soak	session-soak
+row-lifecycle	row-mut-lease-orphan	violated:HostLeases	cpp/src/supervisor.cpp#SessionStore::sweep_releases	session-soak	session-soak
+row-lifecycle	row-mut-keep-on-dep-gone	violated:LoadedNeedsDeps	cpp/src/core.cpp#invalidate	promises	lost
+row-lifecycle	row-mut-refusal-sticky	violated:RefusalOnce	cpp/src/core.cpp#Core::retry	lifetime	required generation retry
+row-lifecycle	row-mut-refusal-scope	violated:RefusalScope	cpp/src/core.cpp#Core::retry	lifetime	required generation retry
+row-lifecycle	row-mut-ended-during-load	violated:EndingAfterLoad	cpp/src/bridge.cpp#Host::Impl::dispatch	event-frames	frames loading
+row-lifecycle	row-mut-update-reload	violated:UpdateInPlace	cpp/src/core.cpp#begin_update	native-async	updating
+row-lifecycle	row-mut-no-refresh-redo	violated:liveness	cpp/src/supervisor.cpp#Host::Impl::supervise	reload-py	stable window
+row-lifecycle	row-mut-mutual-wait	violated:liveness	cpp/src/waits.cpp#WaitGraph::add	protocols	stacked_waits

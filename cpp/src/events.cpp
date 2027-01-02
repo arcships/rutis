@@ -23,6 +23,7 @@ Cleanup EventBus::subscribe(Context ctx,const std::string& name,EventRoute fn,Li
     if (name.empty() || name.starts_with("internal/") || !fn) throw std::runtime_error("invalid listener");
     Listener item{nullptr,std::to_string(serial),ctx.id(),name,options.async_only?"async":"sync",ctx.id(),options.global};
     item.prepend=options.prepend;
+    item.prefix=options.prefix;
     item.serial=serial;
     item.site=site;
     item.enabled=[ctx]{return ctx.active();};

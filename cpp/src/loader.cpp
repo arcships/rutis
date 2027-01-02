@@ -102,6 +102,7 @@ Json Host::Impl::shutdown(Millis budget) {
     close_channels();
     while (!nodes.links.empty()) detach(nodes.links.begin()->first);
     nodes.retry.clear();
+    nodes.revoked.clear();
     nodes.remote_dirty=false;
     // Close every channel first, so a stuck runtime cannot consume the
     // entire grace period while the other runtimes still await EOF.

@@ -22,7 +22,7 @@ on:
       - crates/rutis-loader/tests/fixtures/**
       - crates/rutis-host/tests/config/test_command.rs
       - tests/fixtures/persisted/**
-      - specs/config-schema/**
+      - specs/**
       - .github/workflows/cpp.yml
 
 concurrency:
@@ -33,6 +33,34 @@ permissions:
   contents: read
 
 jobs:
+  protocols:
+    name: TLC (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [call-lifecycle, cross-runtime-sync, event-close, event-mode-catalog, events, managed-timers, peer-rows, remote-lease, row-lifecycle]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Run all configurations and retain counterexample traces
+        run: |
+          curl -fsSL --retry 4 -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          python -B cpp/verification/protocols.py tla2tools.jar target/tla --group "${{ matrix.group }}" --workers 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tla-${{ matrix.group }}
+          path: target/tla/tla-${{ matrix.group }}/
+          if-no-files-found: error
+
   verification:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -41,16 +69,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Check Lean headers, module reload and graph migration models
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Check protocol coverage, Lean headers and C++ transaction models
         run: |
           curl -fsSL --retry 4 -o lean.tar.zst https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst
           curl -fsSL --retry 4 -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
           echo "6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  lean.tar.zst" | sha256sum -c -
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tla2tools.jar" | sha256sum -c -
           tar --zstd -xf lean.tar.zst
-          python -B cpp/verification/check.py --lean "$PWD/lean-4.19.0-linux/bin/lean" tla2tools.jar
+          python -B cpp/tests/protocol_gate_test.py
+          python -B cpp/verification/check.py --lean "$PWD/lean-4.19.0-linux/bin/lean" tla2tools.jar --report native.json
           c++ -std=c++20 -Wall -Werror cpp/verification/handles.cpp -o handles
           ./handles
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tla-native
+          path: native.json
+          if-no-files-found: error
       - name: Run native host lifecycle and FTLC module tests under ASan and UBSan
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
@@ -59,8 +97,8 @@ jobs:
           python -B cpp/ftlc/build.py target/ftlc-native
           cmake -S . -B target/sanitized -DRUTIS_FTLC_DIR="$PWD/target/ftlc-native" \
             -DCMAKE_CXX_FLAGS="-O0 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer"
-          cmake --build target/sanitized --parallel 2 --target rutis-host rutis-lifetime rutis-tests rutis-subtrees
-          ctest --test-dir target/sanitized --output-on-failure --no-tests=error -R '^(core|lifetime|subtrees|source-modules)$'
+          cmake --build target/sanitized --parallel 2 --target rutis-host rutis-lifetime rutis-tests rutis-subtrees rutis-protocols rutis-channels rutis-promises rutis-architecture
+          ctest --test-dir target/sanitized --output-on-failure --no-tests=error -R '^(core|lifetime|subtrees|source-modules|protocols|channels|promises|architecture)$'
 
   distribution:
     runs-on: ${{ matrix.os }}
@@ -420,15 +458,21 @@ jobs:
 
   review:
     if: always() && github.event_name == 'workflow_dispatch'
-    needs: [cpp, boundaries, embedded, ftlc, distribution, dim, verification]
+    needs: [cpp, boundaries, embedded, ftlc, distribution, dim, verification, protocols]
     runs-on: ubuntu-24.04
     steps:
-      - name: Require module safety checks
-        run: test "${{ needs.verification.result }}" = success
+      - name: Require module and protocol checks
+        run: |
+          test "${{ needs.verification.result }}" = success
+          test "${{ needs.protocols.result }}" = success
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tla-*
+          path: review
       - uses: actions/download-artifact@v4
         with:
           pattern: cpp-evidence-*
@@ -456,6 +500,7 @@ jobs:
           if report["evidence_errors"]:
               raise SystemExit("\n".join(report["evidence_errors"]))
           print("Verified", ", ".join(sorted(report["platforms"])))
+          print("TLC", report["protocols"]["counts"])
           PY
       - uses: actions/upload-artifact@v4
         if: always()

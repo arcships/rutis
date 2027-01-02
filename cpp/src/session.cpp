@@ -306,15 +306,18 @@ void Session::finish_events(const std::string& row) {
             send({{"op","cancel"},{"id",it->first}});
             if (it->second.reference) send({{"op","release"},{"reference",it->second.reference},{"count",1}});
         }
-        if (!fault.empty() && !refs_.stopping.load()) {
-            auto& event=it->second;
-            auto line="listener of "+event.name+" failed: BindingError: "+fault;
-            if (refs_.report) refs_.report(this,event.row,line);
-            std::cerr<<event.display<<": "<<line<<'\n';
-        }
-        if (it->second.reading) it->second.reading->end(fault.empty()?detail::Outcome::cancelled:detail::Outcome::error);
+        auto event=std::move(it->second);
         it=emissions_.erase(it);
+        finish_emission(std::move(event));
     }
+}
+void Session::finish_emission(Emission event) {
+    if (!fault.empty() && !event.row.empty() && !refs_.stopping.load()) {
+        auto line="listener of "+event.name+" failed: BindingError: "+fault;
+        if (refs_.report) refs_.report(this,event.row,line);
+        std::cerr<<event.display<<": "<<line<<'\n';
+    }
+    if (event.reading) event.reading->end(fault.empty()?detail::Outcome::cancelled:detail::Outcome::error);
 }
 // On receipt of rows.ended only revoke and send cancellations. Waiting from
 // inside the receive frame can deadlock the same peer. The owner joins at
@@ -358,6 +361,8 @@ void Session::begin(Json frame,Outgoing state) {
 void Session::advance(const std::string& id,const Json& frame) {
     auto state=std::move(outgoing_.at(id));
     outgoing_.erase(id);
+    Json result;
+    std::exception_ptr error;
     try {
         if (state.release) send({{"op","release"},{"reference",state.release},{"count",1}});
         if (frame.at("op")=="throw") throw RemoteError(frame.at("error"));
@@ -377,11 +382,13 @@ void Session::advance(const std::string& id,const Json& frame) {
                 throw;
             }
             send({{"op","release"},{"reference",state.release},{"count",1}});
-            state.sink.finish(nullptr,std::make_exception_ptr(std::runtime_error(endpoint+": request cancelled")));
-            return;
+            throw std::runtime_error(endpoint+": request cancelled");
         }
-        state.sink.finish(refs_.decode(*this,value),{});
-    } catch (...) {state.sink.finish(nullptr,std::current_exception());}
+        result=refs_.decode(*this,value);
+    } catch (...) {error=std::current_exception();}
+    // A completion may throw or re-enter the host. It has already observed
+    // this terminal result, so never feed its exception to the same sink.
+    state.sink.finish(std::move(result),error);
 }
 Millis Session::wait_limit(Millis requested) const {
     auto now=Clock::now();
@@ -406,8 +413,13 @@ void Session::expire_calls() {
             } catch (const std::exception& e) {fault=e.what();}
         }
         auto why=fault.empty()?endpoint+(cancelled?": request cancelled":": request timed out"):fault;
-        state.sink.finish(nullptr,std::make_exception_ptr(std::runtime_error(why)));
-        it=outgoing_.erase(it);
+        auto finish=std::move(state.sink.finish);
+        auto id=it->first;
+        outgoing_.erase(it);
+        try { finish(nullptr,std::make_exception_ptr(std::runtime_error(why))); }
+        catch (const std::exception& e) { if (fault.empty()) fault=endpoint+": "+e.what(); }
+        catch (...) { if (fault.empty()) fault=endpoint+": completion failed"; }
+        it=outgoing_.upper_bound(id);
     }
 }
 void Session::defer_call(std::shared_ptr<const Core::Call> ticket,Context caller,const Json& args) {
@@ -482,13 +494,28 @@ void Session::resume_replies() {
 }
 void Session::receive() {
     expire_calls();
-    if (!fault.empty()) return;
-    try {
-        std::string line;
-        if (channel_.read_line(line, 0ms)) accept(std::move(line));
-        resume_replies();
-    } catch (const std::exception& e) {
-        fault = endpoint + ": " + e.what();
+    if (fault.empty()) {
+        try {
+            std::string line;
+            if (channel_.read_line(line, 0ms)) accept(std::move(line));
+            if (fault.empty()) resume_replies();
+        } catch (const std::exception& e) { fault=endpoint+": "+e.what(); }
+        catch (...) { fault=endpoint+": completion failed"; }
+    }
+    if (!fault.empty()) {
+        // The channel can no longer acknowledge a cancel. Retire deferred
+        // calls and pins now. Active wait_for frames own their pending slots
+        // until they unwind and must keep their iterators valid.
+        cancelled_.clear();
+        cancelling_events_.clear();
+        active_.clear();
+        sync_waits_.clear();
+        deferred_.clear();
+        queued_emits_.clear();
+        queued_bytes_=0;
+        auto dropped=std::move(emissions_);
+        emissions_.clear();
+        for (auto& [id,event]:dropped) finish_emission(std::move(event));
         expire_calls();
     }
 }

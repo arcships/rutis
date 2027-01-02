@@ -76,3 +76,28 @@ PASS cyclic graph, alias, defaults, rename, failed save and rollback
 - [增量后端](../ftlc/incremental.inc) 每次重做模块前端检查和链接。仅复用完整键一致、无重定位的单块整数叶函数。每个宿主至多缓存 8 个模块，每个最多 1 MiB。缓存存在内存中，经私有目录交给随包编译器。证明假设缓存条目来自同一确定性后端、键完整且内容可信，给出逐函数和整批选择与干净生成等价。真实机器码另做字节对照。
 - [迁移](../src/module_graph.inc) 的 Lean 模型证明载荷转换成功时保留 ID 和边，转换失败时保留原图。字段按旧身份对应。TLC 穷举 3 个节点各 1 条出边的全部图及分步迁移和读取交错。实际迁移支持多条边。原生对象地址、任意指针、文件句柄、插件自行写入的新图均在拓扑证明之外。
 - 受信部分包括 FTLC 的解析、降级、实参映射和机器码生成，C++ 的控制流遍历、缓存键构造、图序列化与提交，以及 Lean 表达式到 C++ 的打印器。CI 比对生成头、执行原生判定穷举和行为测试。重新生成用 `lean --run cpp/verification/Contracts.lean > cpp/src/contracts.hpp`。不一致会报 `contracts.hpp differs from Contracts.lean`。
+
+## C++ 发行协议验收
+
+**宿主维护者**使用 Java 21 和 TLC 1.7.4 运行 [Rust 原有的九组协议模型](../../specs)。发行工作流锁定 jar 摘要，执行全部配置，包括变异配置。修改任一组的 `expected.txt` 时同步维护[逐项实现对照表](bindings.tsv)。在仓库根目录准备完整 CMake 构建和 Lean 4.19.0 后运行以下命令。
+
+```sh
+python -B cpp/verification/protocols.py /path/to/tla2tools.jar target/tla
+python -B cpp/verification/check.py /path/to/tla2tools.jar --report target/tla/native.json
+python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-evidence
+```
+
+TLC 和原生检查的输出示例如下。反例的状态数可能随搜索顺序变化。
+
+```text
+PASS call-lifecycle/call-healthy ok expected ok states=1155 exit=0
+PASS call-lifecycle/call-mut-late-reply-twice violated:SettlesAtMostOnce expected violated:SettlesAtMostOnce states=229 exit=12
+PASS NativeTransaction/cancel violated:Drained
+PASS CallCompletion/retry violated:Once
+```
+
+**发行审查者**可以查看每个配置的运行日志、反例动作、输入摘要和 `switch-review.json` 汇总。缺少协议测试可执行文件时，`ctest_issues.protocols` 会显示 `missing protocol executable`。原有 240 项包括 109 项正常完成和 131 项预期反例，后者包含 111 项不变量违反、13 项死锁、7 项活性失败。保留故障变体作为反向验证，其中部分描述备选策略。C++ 回归检查可观察行为，例如拒绝等待环、每个请求只结算一次。不同搜索范围和变体可以共享同一条回归。对照表记录了这种关系。它不能证明 C++ 实现与模型等价，也不保证真实传输能逐动作重放每条模型轨迹。
+
+各平台的 CTest 输出必须包含全部对应行为的通过记录。[CallCompletion](CallCompletion.tla) 检查完成回调抛异常、迟到结果、取消记录残留和引用释放。[NativeTransaction](NativeTransaction.tla) 检查两个写入方、写入尚未退出时的取消、快照准入、提交、拒绝与旧实例清理。对独立实例检查的是其动作始终可执行。发行还要求映像和对象图模型、九个 C++ 变体和 Lean 头文件检查通过。工作流在 Linux 统一运行 TLC，在 Windows x64 以及 Linux、macOS 的 x64 和 arm64 上分别验证实现。
+
+**C++ 集成方**可以在 `Context::listen` 中设置 `ListenerOptions::prefix` 启用前缀匹配，默认精确匹配。在所有者线程上调用 `host.revoke_peer("pipe","device")` 会断开指定对端，并以关闭码 4003 拒绝此监听路由上排队中和后续的同名对端。其他对端仍可使用该路由。撤销持续到宿主关闭。路由无效或对端 ID 为空时会抛出 `expected a listening route and peer ID`。

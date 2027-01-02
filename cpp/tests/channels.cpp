@@ -103,6 +103,28 @@ void test(const fs::path& root) {
         for (auto name : {"channels","links","wire_calls","references","held_references","sessions","waits"})
             require(r.at(name)==0,r.dump());
     }
+    auto hello=[](const char* name) {
+        return Json{{"op","hello"},{"endpoint",name},{"version",5},{"capabilities",{"node"}}}.dump();
+    };
+    auto active=a.open_channel("pipe");
+    require(active->receive(hello("device")),"hello");
+    a.poll(0ms);
+    require(active->closed().empty(),"first registration failed");
+    auto handshaking=a.open_channel("pipe");
+    require(handshaking->receive(hello("device")),"pending hello");
+    a.revoke_peer("pipe","device");
+    a.revoke_peer("pipe","device");
+    auto denied=a.open_channel("pipe");
+    auto sibling=a.open_channel("pipe");
+    auto other=a.open_channel("another");
+    require(denied->receive(hello("device")) && sibling->receive(hello("pad")) &&
+            other->receive(hello("device")),"new hello");
+    a.poll(0ms);
+    for (auto client:{active,handshaking,denied})
+        require(client->closed()=="rejected" && !client->receive("late"),"revoked peer installed");
+    require(sibling->closed().empty() && other->closed().empty() &&
+            a.inspect().at("resources").at("links")==2,"revocation removed a route or another peer");
+    std::cout<<"PASS revoke preserves registration and refuses active, pending and later peer IDs\n";
     auto closing=a.open_channel("pipe",512);
     a.shutdown();
     require(closing->closed()=="done" && !closing->receive("late"),"channel escaped shutdown");

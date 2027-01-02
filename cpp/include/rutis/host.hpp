@@ -72,6 +72,9 @@ public:
     // Reserve a route before loading a project with <route>:<entry> rows.
     // The embedding application authenticates its peer before opening it.
     void channel_route(std::string route);
+    // Owner thread only. Retain the listen/channel route, reject this peer
+    // for the remainder of the current host session (including pending hellos).
+    void revoke_peer(const std::string& route,const std::string& endpoint);
     std::shared_ptr<Channel> open_channel(const std::string& route,size_t max_message = 0);
     // Values are scoped to this copy. Inner groups can shadow inherited values.
     void create_instance(std::string group, std::string id, std::string parent = {},

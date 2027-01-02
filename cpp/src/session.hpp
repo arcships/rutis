@@ -144,6 +144,7 @@ private:
     Millis timeout_{0};
     Names sync_waits_;
     struct Emission { std::string row,name; uint64_t reference; detail::Reading reading={}; std::string display={}; };
+    void finish_emission(Emission event);
     std::map<std::string,Emission> emissions_;
     std::map<std::string,std::string> cancelling_events_;
     struct Outgoing {

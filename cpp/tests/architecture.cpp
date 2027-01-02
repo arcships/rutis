@@ -85,6 +85,47 @@ void migration() {
     core.shutdown();
 }
 
+void cancelled_writer() {
+    std::atomic_bool started{false},release{false},saved{false};
+    Core core;
+    core.set_call_timeout(std::chrono::seconds(10));
+    Plugin p{"writer","1",{},[&](Context ctx,const Json&){
+        if (!ctx.previous_version()) ctx.save(7);
+        ctx.provide("writer",{{{"write","sync"},{"read","sync"}},[&,ctx](const std::string& m,auto&){
+            if (m=="write") {
+                started=true;
+                // A native write can outlive the caller observing cancellation.
+                auto end=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+                while (!release && std::chrono::steady_clock::now()<end) std::this_thread::yield();
+                ctx.save(12);
+                saved=true;
+            }
+            return ctx.snapshot();
+        }});
+    }};
+    p.state_family="counter";
+    p.state_version=1;
+    core.reconcile_transactional({p});
+    auto pending=core.call_async("writer","write");
+    auto until=[&](auto ready) {
+        auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while (!ready() && std::chrono::steady_clock::now()<end) core.poll();
+        expect(ready(),"writer did not reach barrier");
+    };
+    until([&]{return started.load();});
+    pending->cancelled->store(true);
+    until([&]{return pending->done.load();});
+    rejects([&]{pending->get();},"outcome unknown");
+    p.revision="2";
+    rejects([&]{core.reconcile_transactional({p});},"state busy");
+    release=true;
+    until([&]{return saved.load();});
+    expect(core.call("writer","read")==12,"cancelled writer lost its last write");
+    core.reconcile_transactional({p});
+    expect(core.call("writer","read")==12,"cancel raced with snapshot");
+    core.shutdown();
+}
+
 void graph() {
     constexpr int n = 4096;
     std::vector<Plugin> chain;
@@ -300,6 +341,7 @@ int main() {
     try {
         RUTIS_CHECKED(service_executor);
         RUTIS_CHECKED(migration);
+        RUTIS_CHECKED(cancelled_writer);
         RUTIS_CHECKED(graph);
         RUTIS_CHECKED(transaction);
         RUTIS_CHECKED(publications);

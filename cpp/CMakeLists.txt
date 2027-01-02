@@ -291,6 +291,9 @@ if(BUILD_TESTING)
   set_tests_properties(protocol-values PROPERTIES ENVIRONMENT "RUTIS_MAX_TRANSFER=2048")
   rutis_executable(rutis-promises tests/promises.cpp)
   add_test(NAME promises COMMAND rutis-promises)
+  rutis_executable(rutis-protocols tests/protocols.cpp)
+  add_test(NAME protocols COMMAND rutis-protocols "${CMAKE_CURRENT_BINARY_DIR}/protocol-events.json")
+  set_tests_properties(protocols PROPERTIES TIMEOUT 45)
   rutis_executable(rutis-subtrees tests/subtrees.cpp)
   add_test(NAME subtrees COMMAND rutis-subtrees "${CMAKE_CURRENT_BINARY_DIR}/subtree tests")
   set_tests_properties(subtrees PROPERTIES TIMEOUT 180)
@@ -467,6 +470,8 @@ if(BUILD_TESTING)
     if(EXISTS "${repo}/docs/guarantees.json" AND EXISTS "${repo}/crates/rutis-bridge/src/runtime/testing/events.expected.json")
       add_test(NAME acceptance-reader COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/acceptance_test.py")
+      add_test(NAME protocol-gate COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/protocol_gate_test.py")
       add_test(NAME release-review COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_check_test.py")
     endif()
