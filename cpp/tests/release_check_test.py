@@ -112,14 +112,19 @@ class ReviewTests(unittest.TestCase):
             (folder/"wheels"/sdk).write_bytes(b"sdk")
             host = sha(b"host")
             archive = output/f"rutis-host-{version}-cpp-linux-x64.tar.gz"
-            pkg.tarred(archive,{"bin/rutis-host":b"host"})
+            def payload(prefix,licenses,host=b"host",compiler=b"ftlc"):
+                return {prefix+"rutis-host":host,prefix+"rutis-ftlc":compiler,
+                        licenses+"FTLC-LICENSE":b"MIT",licenses+"FTLC-APACHE-2.0.txt":b"Apache"}
+            pkg.tarred(archive,payload("bin/","share/rutis/"))
             pkg.tarred(output/f"rutis-host-{version}-cpp.0.tgz",{"package/cli":b"cli"})
-            pkg.tarred(output/f"rutis-host-linux-x64-{version}-cpp.0.tgz",{"package/bin/rutis-host":b"host"})
+            pkg.tarred(output/f"rutis-host-linux-x64-{version}-cpp.0.tgz",payload("package/bin/","package/"))
             stem = f"rutis_host-{version}.dev0+cpp"
-            pkg.zipped(output/(stem+"-py3-none-linux_x86_64.whl"),{stem+".data/scripts/rutis-host":b"host"})
-            manifest = dict(target="linux-x64",host=host,files={f.name:sha(f.read_bytes()) for f in output.iterdir()})
+            pkg.zipped(output/(stem+"-py3-none-linux_x86_64.whl"),payload(stem+".data/scripts/",stem+".dist-info/"))
+            manifest = dict(target="linux-x64",host=host,compiler=dict(version=pkg.FTLC,sha256=sha(b"ftlc")),
+                            files={f.name:sha(f.read_bytes()) for f in output.iterdir()})
             def receipts(**changes):
                 record = dict(**manifest,python_sdk={sdk:sha(b"sdk")},removed=True,state="complete",
+                              native_calls=dict(pip=1,npm=1,archive=1),missing_compiler_rejected=True,
                               data_intact=True,rust_tools_on_path=False,calls=dict(pip=42,npm=42,archive=42),
                               rejected_before_pack=True,rehearsal=[
                                   dict(npm=f"{version}-rc.{i}", pip=f"{version}rc{i}+cpp",
@@ -131,15 +136,20 @@ class ReviewTests(unittest.TestCase):
             check()
             for changed in (dict(removed=False),dict(rust_tools_on_path=True),dict(calls={"pip":42}),
                             dict(data_intact=False),dict(python_sdk={}),dict(state="incomplete"),
-                            dict(rehearsal=[]),dict(rejected_before_pack=False)):
+                            dict(rehearsal=[]),dict(rejected_before_pack=False),dict(native_calls={}),
+                            dict(missing_compiler_rejected=False)):
                 receipts(**changed)
                 self.assertRaises(ValueError,check)
             receipts()
-            pkg.tarred(archive,{"bin/rutis-host":b"other"})
+            pkg.tarred(archive,payload("bin/","share/rutis/",host=b"other"))
             self.assertRaisesRegex(ValueError,"changed package",check)
             manifest["files"][archive.name]=sha(archive.read_bytes())
             receipts()
             self.assertRaisesRegex(ValueError,"different host",check)
+            pkg.tarred(archive,payload("bin/","share/rutis/",compiler=b"other"))
+            manifest["files"][archive.name]=sha(archive.read_bytes())
+            receipts()
+            self.assertRaisesRegex(ValueError,"different compiler",check)
 
     def test_bindings_must_use_the_released_image_and_clean_up(self):
         trial = dict(state="complete",all_clients=True,pinned_kotlin=True,library=LIB,

@@ -85,7 +85,7 @@ def tarred(name, files):
             tarfile.open(fileobj=gz,mode="w") as archive:
         for path,data in sorted(files.items()):
             entry = tarfile.TarInfo(path)
-            entry.mode = 0o755 if path.endswith((EXE,WORKER,".mjs")) else 0o644
+            entry.mode = 0o755 if path.endswith(("rutis-host","rutis-ftlc",EXE,WORKER,".mjs")) else 0o644
             entry.size = len(data)
             archive.addfile(entry, BytesIO(data))
 

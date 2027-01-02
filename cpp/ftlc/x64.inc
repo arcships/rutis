@@ -1,4 +1,4 @@
-// An entry is a pure transform over four signed 32-bit slots.
+// The first two 32-bit arguments carry a pointer to the host call frame.
 // Walk direct calls only. Never bring in EXE startup, TLS attachment or the CRT.
 
     if (m.host_exports.size() != 1 || m.host_exports[0].second != "rutis_entry")

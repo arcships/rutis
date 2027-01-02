@@ -83,6 +83,10 @@ def build(out,cache,offline,arch):
             sanity=root/"src/support/sanity.h"
             change(sanity, "defined(__linux__) &&", "(defined(__linux__) || defined(__APPLE__)) &&")
             change(sanity,"__clang_major__ < 18","__clang_major__ < 18 && !defined(__apple_build_version__)")
+            support=root/"src/support/support.cpp"
+            change(support,"madvise(reinterpret_cast<void*>(aligned), len, MADV_HUGEPAGE);","")
+            change(support,"sched_getaffinity(0, sizeof m, reinterpret_cast<cpu_set_t*>(m.data())) == 0",
+                   "false /* Darwin uses the hardware_concurrency fallback */")
             cc=shutil.which("clang++")
             options=["-O1","-w","-fsigned-char","-fbracket-depth=2048",
                      "-Dst_mtim=st_mtimespec","-Dst_ctim=st_ctimespec"]
@@ -90,6 +94,8 @@ def build(out,cache,offline,arch):
             shutil.copyfile(fetch(cache,f"ftlc-{cpu}-{system}",offline),cc)
             cc.chmod(0o755)
             options=["-O2","-j2","--cache=off"]
+            if cpu=="a64" and system=="linux":
+                options.append("-fsigned-char")
         gen = root/"build"
         gen.mkdir()
         def run(*args):

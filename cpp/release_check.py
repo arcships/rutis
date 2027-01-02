@@ -107,10 +107,15 @@ def check_channels(target, host, directory, profile=None, licenses=None):
     packages = directory/"packages"
     proof = read(directory/"channels.json")
     manifest = read(packages/"runtime.json")
+    compiler = proof.get("compiler", {})
+    require(compiler.get("version")==read(audit.ROOT/"cpp/ftlc/release.json")["version"]
+            and SHA.fullmatch(compiler.get("sha256","")) and proof.get("missing_compiler_rejected") is True
+            and proof.get("native_calls")==dict(pip=1,npm=1,archive=1),"missing native FTLC evidence")
+    worker = exe.replace("-host","-ftlc")
     require(proof["state"]=="complete" and proof["data_intact"] and proof["removed"]
             and proof["rust_tools_on_path"] is False and proof["calls"]==dict(pip=42,npm=42,archive=42)
             and proof["target"]==platform and proof["host"]==host
-            and manifest=={k:proof[k] for k in ("host","files","target")},
+            and manifest=={k:proof[k] for k in ("host","files","target","compiler")},
             "incomplete or mismatched channel installation")
     version = read(audit.ROOT/"node/rutis-host/package.json")["version"]
     # Both local rehearsal numbers must have been installed, not merely renamed.
@@ -142,16 +147,28 @@ def check_channels(target, host, directory, profile=None, licenses=None):
         require(hashlib.sha256(path.read_bytes()).hexdigest()==manifest["files"][name],"changed package "+name)
         if member is None:
             continue
+        companion=member.removesuffix(exe)+worker
         if name.endswith((".zip",".whl")):
             with zipfile.ZipFile(path) as z:
                 require(z.namelist().count(member)==1,"missing or duplicate host in "+name)
                 image = z.read(member)
+                require(z.namelist().count(companion)==1,"missing or duplicate compiler in "+name)
+                tool=z.read(companion)
+                prefix = stem+".dist-info/" if name.endswith(".whl") else "share/rutis/"
+                for notice in ("FTLC-LICENSE","FTLC-APACHE-2.0.txt"):
+                    require(z.read(prefix+notice),"missing FTLC license")
                 for notice,data in (licenses or {}).items():
                     require(z.read(stem+".dist-info/"+notice)==data,"wrong wheel license")
         else:
             with tarfile.open(path,"r:gz") as tar:
                 require(tar.getnames().count(member)==1 and tar.getmember(member).isfile(),"missing or duplicate host in "+name)
                 image = tar.extractfile(member).read()
+                require(tar.getnames().count(companion)==1 and tar.getmember(companion).isfile()
+                        and tar.getmember(companion).mode & 0o111,"missing or invalid compiler in "+name)
+                tool=tar.extractfile(companion).read()
+                prefix = "package/" if name.endswith(".tgz") else "share/rutis/"
+                for notice in ("FTLC-LICENSE","FTLC-APACHE-2.0.txt"):
+                    require(tar.extractfile(prefix+notice).read(),"missing FTLC license")
                 for notice,data in (licenses or {}).items():
                     prefix = "package/" if name.endswith(".tgz") else "share/rutis/"
                     require(tar.extractfile(prefix+notice).read()==data,"wrong package license")
@@ -160,6 +177,7 @@ def check_channels(target, host, directory, profile=None, licenses=None):
                     require(npm["libc"]==["glibc" if profile=="gnu" else "musl"] and
                             npm["name"]=="@arcships/rutis-host-"+platform,"wrong npm ABI")
         require(hashlib.sha256(image).hexdigest()==host,"different host in "+name)
+        require(hashlib.sha256(tool).hexdigest()==compiler["sha256"],"different compiler in "+name)
 
 
 def check_distribution(directory, revision, profile, cpu, tested=None):
@@ -178,13 +196,16 @@ def check_distribution(directory, revision, profile, cpu, tested=None):
     file = directory/"embedding.tar.gz"
     require(report["embedding"] == hashlib.sha256(file.read_bytes()).hexdigest(),"embedding archive changed")
     with tarfile.open(file,"r:gz") as z:
-        notices = {"LICENSE","OpenSSL-LICENSE"}
+        notices = {"LICENSE","OpenSSL-LICENSE","FTLC-LICENSE","FTLC-APACHE-2.0.txt"}
         if profile!="macos":
             notices.update({"COPYING3","COPYING.RUNTIME"})
-        names = {"lib/"+ffi,"include/rutis_ffi.h","share/rutis/manifest.json"}|{"share/rutis/"+n for n in notices}
+        names = {"bin/rutis-ftlc","lib/"+ffi,"include/rutis_ffi.h","share/rutis/manifest.json"}|{"share/rutis/"+n for n in notices}
         require(set(z.getnames())==names and len(z.getnames())==len(names)
                 and all(m.isfile() and m.size for m in z),"incomplete embedding archive")
         require(hashlib.sha256(z.extractfile("lib/"+ffi).read()).hexdigest()==lib,"embedding library mismatch")
+        require(z.getmember("bin/rutis-ftlc").mode & 0o111 and
+                hashlib.sha256(z.extractfile("bin/rutis-ftlc").read()).hexdigest()==
+                read(directory/"channels.json")["compiler"]["sha256"],"embedding compiler mismatch")
         for name,path in [("include/rutis_ffi.h","crates/rutis-ffi/include/rutis_ffi.h"),
                           ("share/rutis/manifest.json","crates/rutis-ops/manifest.json")]:
             require(z.extractfile(name).read().replace(b"\r\n",b"\n") ==
