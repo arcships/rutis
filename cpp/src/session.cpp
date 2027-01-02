@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "transition.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -401,21 +402,23 @@ Millis Session::wait_limit(Millis requested) const {
 }
 void Session::expire_calls() {
     for (auto it=outgoing_.begin();it!=outgoing_.end();) {
-        auto& state=it->second;
-        bool cancelled=refs_.stopping.load() || state.sink.cancelled();
-        if (!cancelled && fault.empty() && Clock::now()<state.deadline) {++it;continue;}
+        bool cancelled=refs_.stopping.load() || (fault.empty() && it->second.sink.cancelled());
+        if (!cancelled && fault.empty() && Clock::now()<it->second.deadline) {++it;continue;}
+        // A transport can re-enter receive() before send returns. Detach
+        // before exposing a tombstone, exactly as for a normal completion.
+        auto id=it->first;
+        auto state=std::move(it->second);
+        outgoing_.erase(it);
         if (fault.empty()) {
             try {
                 if (cancelled_.size()>=4096) throw std::runtime_error("too many unacknowledged cancellations");
-                cancelled_.insert(it->first);
-                send({{"op","cancel"},{"id",it->first}});
+                cancelled_.insert(id);
+                send({{"op","cancel"},{"id",id}});
                 if (state.release) send({{"op","release"},{"reference",state.release},{"count",1}});
             } catch (const std::exception& e) {fault=e.what();}
         }
         auto why=fault.empty()?endpoint+(cancelled?": request cancelled":": request timed out"):fault;
         auto finish=std::move(state.sink.finish);
-        auto id=it->first;
-        outgoing_.erase(it);
         try { finish(nullptr,std::make_exception_ptr(std::runtime_error(why))); }
         catch (const std::exception& e) { if (fault.empty()) fault=endpoint+": "+e.what(); }
         catch (...) { if (fault.empty()) fault=endpoint+": completion failed"; }
@@ -527,12 +530,13 @@ void Session::consume(const Json& frame) {
     }
     auto id = text(frame, "id");
     if (op == "return" || op == "throw" || op == "ack") {
-        if (outgoing_.contains(id)) {
+        if (transition::deliver(fault.empty(),outgoing_.contains(id))) {
             if (op=="ack") throw std::runtime_error("unexpected acknowledgement");
             advance(id,frame);
             return;
         }
-        if (cancelled_.erase(id)) {
+        if (transition::late(fault.empty(),cancelled_.contains(id))) {
+            cancelled_.erase(id);
             cancelling_events_.erase(id);
             if (op=="return") {
                 const auto& value=frame.at("value");

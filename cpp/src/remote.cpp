@@ -1,4 +1,5 @@
 #include "loader.hpp"
+#include "transition.hpp"
 #include "dependencies.hpp"
 #include "paths.hpp"
 #include <rutis/config.hpp>
@@ -164,7 +165,7 @@ Json Host::Impl::incoming(Session& s,const std::string& method,const Json& args)
     if (method=="link.offers") {
         auto& offer=args.at(0);
         auto version=offer.at("version").get<uint64_t>();
-        if (version<=l.offers) return nullptr;
+        if (!transition::fresh(version,l.offers)) return nullptr;
         auto families=offer.at("families").get<Names>();
         if (!l.offers && s.supports("runtime") && !nodes.linked(&s))
             s.notify("link.offers",Json::array({{{"families",Json::array({"services","events"})},
@@ -195,7 +196,7 @@ Json Host::Impl::incoming(Session& s,const std::string& method,const Json& args)
             throw std::runtime_error("service import refused: "+name);
         auto version=info.at("version").get<uint64_t>();
         auto& previous=l.imports[name];
-        if (version<=previous.version) return nullptr;
+        if (!transition::fresh(version,previous.version)) return nullptr;
         Imported next;
         next.version=version;
         if (method=="services.announce") {

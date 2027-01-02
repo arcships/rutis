@@ -296,7 +296,11 @@ def main():
             command = commands.get("protocols", [])
             gate.require(command and Path(command[0]).stem == "rutis-protocols", "missing protocol executable")
             info["protocols"] = gate.receipts(cases, result)
-        except (OSError, KeyError, ValueError) as exc:
+            binary = Path(command[0])
+            raw = gate.refinement.capture(binary.with_name("rutis-projection"+binary.suffix))
+            (output/"projection.txt").write_bytes(raw)
+            info["projection_sha256"] = hashlib.sha256(raw).hexdigest()
+        except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
             issues["protocols"] = str(exc)
     if info["binaries"] != binaries(inventory):
         issues["binaries"] = "the host or embedding library changed during the test"

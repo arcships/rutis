@@ -90,6 +90,33 @@ void cancellation() {
     }
 }
 
+void immediate_ack() {
+    struct InlineWire : Wire {
+        Session* session=nullptr;
+        bool saw_pending=false;
+        void send_line(const std::string& line) override {
+            Wire::send_line(line);
+            auto frame=sent.back();
+            if (frame.at("op")!="cancel") return;
+            // An observer at the transport boundary may immediately answer.
+            // Avoid recursing on a request still visible to expire_calls.
+            saw_pending=session->in_flight()!=0;
+            if (!saw_pending) push(*session,{{"op","ack"},{"id",frame.at("id")}});
+        }
+    } wire;
+    References refs;
+    Session session(wire,"peer","host",1,refs,{},[](Millis){});
+    wire.session=&session;
+    int calls=0;
+    session.invoke_async("","slow",Json::array(),false,{[]{return true;},[&](Json,std::exception_ptr error){
+        if (error) ++calls;
+    }});
+    session.receive();
+    check(!wire.saw_pending,"cancel exposed a request both live and cancelled");
+    check(!session.pending() && !session.in_flight() && session.fault.empty() && calls==1,
+          "inline acknowledgement failed to consume exactly one cancellation");
+}
+
 void settlement() {
     References refs;
     Wire wire;
@@ -351,6 +378,7 @@ int main(int argc,char** argv) {
         RUTIS_CHECKED(snapshots);
         RUTIS_CHECKED(disconnect);
         RUTIS_CHECKED(settlement);
+        RUTIS_CHECKED(immediate_ack);
         RUTIS_CHECKED(cancel_bound);
         RUTIS_CHECKED(cross_link);
         RUTIS_CHECKED(prefix_delivery,argv[1]);

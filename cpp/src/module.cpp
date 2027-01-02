@@ -1,5 +1,6 @@
 #include <rutis/runtime.hpp>
 #include "module_engine.hpp"
+#include "transition.hpp"
 #include "module_handles.hpp"
 #include "contracts.hpp"
 #include <algorithm>

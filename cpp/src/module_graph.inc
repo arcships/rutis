@@ -105,6 +105,9 @@ struct GraphSchema {
             if (consumed!=old.size()) throw std::runtime_error("unmapped graph field: "+id);
             next[id]=Json{{"type",type},{"fields",std::move(fields)}};
         }
+        // Only keys of nodes are inserted, once each, after validating every edge.
+        if (!transition::publish_graph(next.is_object(),next.size()==nodes.size()))
+            throw std::runtime_error("incomplete graph migration");
         return Json{{"$rutis_graph",1},{"root",root},{"nodes",std::move(next)}};
     }
 };

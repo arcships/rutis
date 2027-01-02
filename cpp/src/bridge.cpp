@@ -1,4 +1,5 @@
 #include "loader.hpp"
+#include "transition.hpp"
 #include "reload.hpp"
 #include "dependencies.hpp"
 #include <algorithm>
@@ -159,7 +160,8 @@ Json Host::Impl::dispatch(Session& session, const std::string& target, const std
     else if (method == "rows.failed" || method == "rows.ended") {
         auto row=args.at(0).text();
         auto found=wire_state.live.find({&session,row});
-        if (found==wire_state.live.end() || found->second.ending) return nullptr;
+        bool current=found!=wire_state.live.end();
+        if (!transition::live_key(current,current && found->second.ending)) return nullptr;
         auto& owner=found->second;
         // The next frame in this receive batch must already see the removal.
         // The graph mutation waits for the enclosing request to unwind.

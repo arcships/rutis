@@ -101,3 +101,40 @@ PASS CallCompletion/retry violated:Once
 各平台的 CTest 输出必须包含全部对应行为的通过记录。[CallCompletion](CallCompletion.tla) 检查完成回调抛异常、迟到结果、取消记录残留和引用释放。[NativeTransaction](NativeTransaction.tla) 检查两个写入方、写入尚未退出时的取消、快照准入、提交、拒绝与旧实例清理。对独立实例检查的是其动作始终可执行。发行还要求映像和对象图模型、九个 C++ 变体和 Lean 头文件检查通过。工作流在 Linux 统一运行 TLC，在 Windows x64 以及 Linux、macOS 的 x64 和 arm64 上分别验证实现。
 
 **C++ 集成方**可以在 `Context::listen` 中设置 `ListenerOptions::prefix` 启用前缀匹配，默认精确匹配。在所有者线程上调用 `host.revoke_peer("pipe","device")` 会断开指定对端，并以关闭码 4003 拒绝此监听路由上排队中和后续的同名对端。其他对端仍可使用该路由。撤销持续到宿主关闭。路由无效或对端 ID 为空时会抛出 `expected a listening route and peer ID`。
+
+## 用 Lean 检查协议抽象
+
+**宿主维护者**需要前文锁定的工具和 C++20 编译器。用 `--projection path/to/rutis-projection` 指定已有的 CMake 构建，省略时会临时编译观测程序。请使用独立的输出目录。以下命令后列出了成功检查的最后几行输出。
+
+```sh
+python -B cpp/verification/check.py /path/to/tla2tools.jar --report target/proof/native.json --negative
+lean -DwarningAsError=true target/proof/Certificate.lean
+```
+
+```text
+PASS Lean CallCompletion 16 states 32 transitions
+PASS Lean NativeTransaction 140 states 312 transitions
+PASS Lean ModuleReload 2360 states 10379 transitions
+PASS Lean GraphMigration 2889 states 9612 transitions
+PASS Lean 16 observations
+PASS Lean atomicTicket exclusiveAfterSignal allTickets inlineAck
+PASS Lean rejected missing
+PASS Lean rejected extra
+PASS Lean rejected target
+PASS Lean rejected initial
+PASS Lean rejected busy
+PASS Lean rejected detach
+```
+
+修改转换后，可能会出现 `Lean rejected Certificate` 和 `Iff.rfl` 类型不匹配。不支持的 C++ 判定会报告 `unsupported decision term` 和相关词元。调整模型范围前请重新审查映射，预期转换应独立于候选实现。
+
+**发行审查者**可以下载 `tla-native`，对其中的 `Certificate.lean` 单独执行第二条命令。[TLC](check.py) 导出四张可达状态图。[C++ 观测程序](projection.cpp) 从自己的初始状态开始枚举，调用[生产代码使用的判定函数](../src/transition.hpp)，不读取 TLC 数据。[读取器](refinement.py) 将 TLC 节点标识展开成包含全部变量的有序元组，每项用一个字节表示，集合用位掩码，映射按固定键序排列。发现碰撞、记录格式错误、状态缺失或不可达时拒绝验收。双方规范化后的初始集合和边集分别进入 Lean。[证明](Refinement.lean) 通过内核归约检查两者相等，推导任意有限前缀和允许停留在原状态的无限行为一致。状态数和摘要不足以完成这项证明。发行流程会重建输入，要求五个平台的观测输出都与证明一致。失败时目标名后会显示 `differs from Lean projection`。
+
+**插件开发者**继续使用原有接口。取消请求时，会话先从待处理表移除请求，再发取消帧。因此即使传输层在发送过程中立刻返回确认，也只会看到取消记录。CTest 的 `protocols` 输出 `PASS immediate_ack`，回归时报告 `cancel exposed a request both live and cancelled`。
+
+### 证明范围
+
+- 四张图分别覆盖一张请求票据、两个写入方、四个映像与三个工作者、三个各有一条出边的节点。比较不带动作标签的状态与转换，不含公平性。观测程序独立模拟发布、保活和复制等效果，没有为每条边运行一整个宿主。
+- [观测映射](observations.py) 检查九组历史模型和四个原生模型中的 16 个选定条件。适配器匹配正常语义的具名 TLA+ 片段，翻译受限的 C++ 表达式，并对调用位置做词法检查。把暂停的所有者视作已标记、调用路径已按会话解码、事件声明匹配所选事件名等都是映射假设。判定证明仅覆盖这些观测，原有 240 个配置仍在 TLC 中执行。
+- 开放会话的证明针对每个带代际的键在待处理表和取消表中的成员关系。适配器提取传输或回调前的部分有序修改，并读取 CallCompletion 的同时赋值。证明覆盖任意数量的键，以及正常回复、取消、迟到回复和确认组成的任意有限有效序列。假设键不复用、槽位互斥、所选路径成功执行。拒绝的输入终止投影。串联 future、分配失败、传输抛异常和数据竞争均在定理范围之外。
+- 受信部分包括解析器、观测映射的选择、表和容器语义、观测点的调度、TLC 枚举、C++ 编译器及 Lean 内核。尚未证明完整 C++ 语义、编译器、系统调度、任意插件的内存安全或分布式宿主的活性。

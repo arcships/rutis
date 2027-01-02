@@ -77,7 +77,9 @@ def platform_report(directory, registry, source):
     require(all(report[k] == grade[k] for k in grade), "report does not match test receipts")
     require(all(r["status"] == "passed" for r in grade["promises"]), "incomplete promise coverage")
     require(set(grade["events"]) == {item["case"] for item in audit.matrix()["CASES"]}, "event coverage missing")
-    return target, report["binaries"]
+    projection = hashlib.sha256((directory/"projection.txt").read_bytes()).hexdigest()
+    require(report["projection_sha256"] == projection, "platform projection changed during acceptance")
+    return target, report["binaries"], projection
 
 
 def check_install(target, binaries, consumer):
@@ -322,10 +324,11 @@ def inspect(directories, delivery=None):
     errors = []
     source = audit.source_id()
     results = {}
+    projections = {}
     rollback = bindings = grid = False
     for directory in directories:
         try:
-            target, binaries = platform_report(directory, registry, source)
+            target, binaries, projection = platform_report(directory, registry, source)
             require(target not in results, "duplicate "+target)
             consumer = read(directory/"consumer.json")
             host = check_install(target, binaries, consumer)
@@ -344,6 +347,7 @@ def inspect(directories, delivery=None):
                 check_grid(binaries, directory/"grid")
                 grid = True
             results[target] = host
+            projections[target] = projection
         except (OSError,ValueError,KeyError,TypeError,AttributeError,ParseError,
                 tarfile.TarError,zipfile.BadZipFile,EOFError) as exc:
             errors.append(f"{directory.parent.name}/{directory.name} ({exc})")
@@ -352,6 +356,9 @@ def inspect(directories, delivery=None):
     if delivery is not None:
         try:
             models = protocols.verify_models(delivery)
+            for target, digest in projections.items():
+                require(digest == models["refinement"]["projection"], target+" differs from Lean projection")
+            models["platform_projections"] = projections
         except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
             errors.append(f"TLC evidence ({exc})")
     if delivery is None:

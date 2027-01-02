@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import acceptance
-from verification import gate
+from verification import gate, observations, refinement
 from verification.protocols import input_digest, outcome
 
 
@@ -41,6 +41,27 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(input_digest([module, cfg]), expected)
             cfg.write_bytes(b"changed\n")
             self.assertNotEqual(input_digest([module, cfg]), expected)
+
+    def test_reviewed_observations(self):
+        code, ids = observations.decisions()
+        self.assertEqual(len(set(ids)), 16)
+        self.assertIn("Host.stage", code)
+        self.assertIn(".cancel => [.detach,.remember]", observations.table_proof())
+        source = (observations.SRC/"transition.hpp").read_text(encoding="utf8")
+        for altered in (source+"\n#error unknown", source.replace("open && pending", "unknown()"),
+                        source.replace("open && tombstone", "open, tombstone"),
+                        source.replace("!queued", "!missing")):
+            self.assertRaises(ValueError, observations.decisions, altered)
+        self.assertRaises(ValueError, refinement.read_native, b"")
+        self.assertRaises(ValueError, refinement.read_native, b"Extra I 00\n")
+
+    def test_encoding(self):
+        label = ("pending = TRUE\ntombstone = FALSE\nopen = TRUE\ncallback = \"idle\"\n"
+                 "settled = 0\nreplied = FALSE\nreleased = FALSE")
+        self.assertEqual(refinement.key("CallCompletion", label), "01000100000000")
+        for bad in (label+"\nghost = 1", label+"\npending = TRUE",
+                    label.replace("idle", "bad"), label.replace("settled = 0", "settled = 256")):
+            self.assertRaises(ValueError, refinement.key, "CallCompletion", bad)
 
     def test_tool_failures(self):
         ok = "Model checking completed. No error has been found"

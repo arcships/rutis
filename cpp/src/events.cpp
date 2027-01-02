@@ -1,4 +1,5 @@
 #include "loader.hpp"
+#include "transition.hpp"
 #include <algorithm>
 #include <iostream>
 
@@ -143,7 +144,8 @@ Json Host::Impl::event(Session* session, const Json& request,unsigned registered
     if (mode != "emit" && mode != "serial" && mode != "bail" && mode != "parallel" && mode != "waterfall")
         throw std::runtime_error("unsupported event mode: " + mode);
     auto& events = project_state.staging ? project_state.staging->events : project_state.current.events;
-    if (events.contains(name) && events.at(name).at("mode") != mode) {
+    bool declared=events.contains(name);
+    if (transition::mismatch(name.starts_with("rutis/"),declared,declared && events.at(name).at("mode")!=mode)) {
         auto expected=events.at(name).at("mode").text();
         auto why = "event mode mismatch: " + name + " expected " + expected + ", got " + mode;
         if (events.at(name).value("on_mismatch","warn") == "error") throw std::runtime_error(why);
@@ -153,7 +155,7 @@ Json Host::Impl::event(Session* session, const Json& request,unsigned registered
     Json descriptions = Json::array();
     for (auto& l : bus.listeners) {
         if (l.serial>registered) continue;
-        if ((l.prefix ? !name.starts_with(l.name) : l.name!=name) || !visible(l)) continue;
+        if (!transition::matches(l.prefix,name.starts_with(l.name),l.name==name) || !visible(l)) continue;
         snapshot.push_back(l);
         if (l.global || !request.contains("filter")) continue;
         auto owner=l.session && !l.connection && !nodes.linked(l.session) ? &wire_state.live.at({l.session,l.row}) : nullptr;

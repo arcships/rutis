@@ -81,13 +81,13 @@ jobs:
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tla2tools.jar" | sha256sum -c -
           tar --zstd -xf lean.tar.zst
           python -B cpp/tests/protocol_gate_test.py
-          python -B cpp/verification/check.py --lean "$PWD/lean-4.19.0-linux/bin/lean" tla2tools.jar --report native.json
+          python -B cpp/verification/check.py --lean "$PWD/lean-4.19.0-linux/bin/lean" tla2tools.jar --report native/native.json --negative
           c++ -std=c++20 -Wall -Werror cpp/verification/handles.cpp -o handles
           ./handles
       - uses: actions/upload-artifact@v4
         with:
           name: tla-native
-          path: native.json
+          path: native/
           if-no-files-found: error
       - name: Run native host lifecycle and FTLC module tests under ASan and UBSan
         env:

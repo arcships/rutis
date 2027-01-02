@@ -101,3 +101,40 @@ PASS CallCompletion/retry violated:Once
 Each platform must produce passing CTest output for all linked behaviors. [CallCompletion](CallCompletion.tla) covers a throwing callback, a late result, retained cancellation and grant cleanup. [NativeTransaction](NativeTransaction.tla) covers two writers, cancellation before a writer exits, snapshot admission, commit, rejection and retirement. Sibling progress checks that an independent action stays enabled. The release check also requires the image and graph models, the nine C++ mutations and the Lean header checks. The release workflow runs TLC once on Linux, then checks the implementations on Windows x64 and Linux and macOS x64/arm64.
 
 **C++ integrators** may opt into prefix matching with `ListenerOptions::prefix` on `Context::listen`. The default is exact matching. On the owner thread, `host.revoke_peer("pipe","device")` drops that peer and rejects queued and future handshakes on the same listening route with close code 4003. The route remains available to other peers. Revocation lasts until host shutdown. An invalid route or empty peer ID raises `expected a listening route and peer ID`.
+
+## Checking the protocol abstraction with Lean
+
+**Host maintainers** need the pinned tools above and a C++20 compiler. Supply `--projection path/to/rutis-projection` to use a CMake build. Otherwise the command builds a temporary observer. Use a fresh output directory. The final lines of a successful check follow the commands.
+
+```sh
+python -B cpp/verification/check.py /path/to/tla2tools.jar --report target/proof/native.json --negative
+lean -DwarningAsError=true target/proof/Certificate.lean
+```
+
+```text
+PASS Lean CallCompletion 16 states 32 transitions
+PASS Lean NativeTransaction 140 states 312 transitions
+PASS Lean ModuleReload 2360 states 10379 transitions
+PASS Lean GraphMigration 2889 states 9612 transitions
+PASS Lean 16 observations
+PASS Lean atomicTicket exclusiveAfterSignal allTickets inlineAck
+PASS Lean rejected missing
+PASS Lean rejected extra
+PASS Lean rejected target
+PASS Lean rejected initial
+PASS Lean rejected busy
+PASS Lean rejected detach
+```
+
+A changed transition can give `Lean rejected Certificate` and a type mismatch for `Iff.rfl`. An unsupported C++ decision gives `unsupported decision term` followed by the tokens. Review the source mapping before updating a bound. Do not generate expected transitions from the candidate.
+
+**Release reviewers** can download `tla-native` and run the second command on its `Certificate.lean`. [TLC](check.py) independently exports its four reachable graphs. A [C++ observer](projection.cpp) starts from its own roots and invokes [production decisions](../src/transition.hpp) while exploring each protocol. It has no TLC input. [The reader](refinement.py) expands TLC node IDs to ordered tuples covering every variable. Each field is a byte, sets use masks and maps use fixed key order. It rejects collisions, malformed records and missing or unreachable states. Canonical initial and edge sets from each side are separate Lean terms. [The kernel proof](Refinement.lean) checks equality by reduction and derives equivalence for every finite prefix and infinite behavior with stuttering. Counts and digests alone do not discharge this proof. The release check reconstructs its inputs and requires the same observer output on all five platforms. A mismatch reports the target followed by `differs from Lean projection`.
+
+**Plugin authors** keep the same API. When an outgoing request is cancelled, the session removes it from live calls before sending cancellation. A transport answering inside the send sees only the cancellation record. The CTest case `protocols` prints `PASS immediate_ack`. A regression reports `cancel exposed a request both live and cancelled`.
+
+### Proof boundary
+
+- The graphs represent one ticket, two writers, four images with three workers and three nodes each with one outgoing edge. They compare unlabelled states and steps, without fairness. The observer models effects such as publication, retention and copying independently. It does not execute an entire host for each edge.
+- [Observations](observations.py) checks 16 selected conditions across the nine historical families and four native models. The adapter matches named TLA+ fragments for healthy operation, translates a restricted set of C++ expressions and checks lexical call sites. Mappings such as a parked owner counting as marked, a decoded session-qualified call path and a declared event matching the selected name are assumptions. The guards cover these observations only. The original 240 cases still run in TLC.
+- The open-session proof projects live and cancellation table membership per generation-qualified key. It extracts selected ordered edits before transport or callback entry and reads the simultaneous assignments from CallCompletion. It proves agreement for arbitrarily many keys and finite sequences of admitted terminal replies, cancellations, late replies and acknowledgements. Keys are fresh, slots are disjoint, and the chosen path is successful. Rejected input terminates this projection. Future chaining, allocation failure, throwing transports and data races are outside this theorem.
+- The trusted boundary includes the parsers, choice of observations, table and container semantics, scheduling at the observation points, TLC enumeration, C++ compiler and Lean kernel. The checks do not prove full C++ semantics, the compiler, OS scheduling, memory safety of arbitrary plugins, or liveness of the distributed host.

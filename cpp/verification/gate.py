@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 
+from . import refinement
 from .check import MODELS, native_digest
 from .protocols import ROOT, SPECS, JAR_SHA, MODULES, digest, matrix, outcome, require
 
@@ -61,7 +62,7 @@ def bindings(path=BINDINGS):
 def receipts(cases, evaluate):
     rows = bindings()
     native_expected()
-    checks = set(rows.values()) | set(NATIVE.values())
+    checks = set(rows.values()) | set(NATIVE.values()) | {("protocols", "immediate_ack")}
     for suite, marker in sorted(checks):
         result = evaluate(cases.get(suite), {"pass": [marker]})
         require(result["status"] == "passed", f"{suite} / {marker}: {result.get('reason')}")
@@ -100,7 +101,8 @@ def verify_models(delivery):
     native = json.loads((delivery/"tla-native/native.json").read_bytes())
     require(native["inputs"] == native_digest() and native["jar"] == JAR_SHA
             and native["cases"] == native_expected(), "missing or stale C++ models")
+    proof = refinement.review(delivery/"tla-native", native["refinement"])
     groups = {g: verify_group(g, delivery/("tla-"+g)) for g in MODULES}
     counts = sum((Counter(row["counts"]) for row in groups.values()), Counter())
-    return dict(groups=groups, models=native["cases"], legacy=sum(counts.values()), counts=dict(counts),
+    return dict(groups=groups, models=native["cases"], refinement=proof, legacy=sum(counts.values()), counts=dict(counts),
                 counterexamples=sum(counts.values())-counts["ok"], states=sum(r["states"] for r in groups.values()))

@@ -1,4 +1,5 @@
 #include "dependencies.hpp"
+#include "transition.hpp"
 #include "telemetry.hpp"
 #include "reload.hpp"
 #include "native.hpp"
@@ -180,7 +181,7 @@ struct Core::Impl {
         Life::Job job;
     };
     void run(const Instance& life) {
-        if (life->busy || life->jobs.empty()) return;
+        if (!transition::start(life->busy) || life->jobs.empty()) return;
         auto task=std::make_shared<RunningJob>(RunningJob{life,std::move(life->jobs.front())});
         life->jobs.pop_front();
         life->busy=true;
@@ -332,7 +333,7 @@ struct Core::Impl {
                 }
             };
             auto work=[life,fn=std::move(timer.callback),cancelled=timer.cancelled] {
-                if (!life->cancelled->load() && !cancelled->load()) (*fn)();
+                if (transition::fire(!life->cancelled->load(),cancelled->load())) (*fn)();
             };
             if (!life->spec.host_adapter) enqueue(life,std::move(work),finish);
             else {
@@ -1040,7 +1041,7 @@ struct Core::Impl {
         if (commit) for (auto& p : desired) if (!p.state_family.empty() && dirty.contains(p.id)) {
             const auto& old=rows.at(p.id);
             if (old.life && old.spec.state_family==p.state_family &&
-                (old.life->busy || !old.life->jobs.empty()))
+                !transition::stage(!old.life->closing,old.life->busy,!old.life->jobs.empty()))
                 throw detail::StateBusy(p.id);
         }
         Rows parked;
