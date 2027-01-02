@@ -15,6 +15,9 @@ import time
 from build import DIM, revision
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE.parent))
+from native_probe import project as native_project
+
 LOCKS = ["Cargo.lock","runtime/package-lock.json","runtime/native-sharing/go.sum",
          "runtime/python-requirements.txt","npm/branch-services.d.ts","npm/plugin.d.ts"]
 
@@ -145,6 +148,12 @@ def exercise(dim, binaries, candidate, root):
             invoke("legacy",host)
         try:
             upgraded, new_lock = install_locked(runtime,work,packages,candidate,env,upgrade=True)
+            # Use the upgraded npm payload without editing Dim's plugin graph.
+            probe = native_project(root/"native-probe")
+            assert digest(upgraded.with_name("rutis-ftlc"))==digest(candidate.with_name("rutis-ftlc"))
+            assert sp.check_output([upgraded,"invoke","counter.next","[]",probe],
+                env=dict(env,RUTIS_CXX="/missing/compiler"),text=True,timeout=45).strip()=="1"
+            print("PASS native C++ from the upgraded Dim package",flush=True)
             with serving(root,upgraded,env) as host:
                 invoke("candidate",host)
                 rejected=root/"bad.json"

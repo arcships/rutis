@@ -90,7 +90,7 @@ def live(root):
         assert info["graph"]["welcome"]["bindings"]["counter"]["owner"]=="counter",info
         assert info["graph"]["counter"]["calls"]["counter.next"]==1,info
         assert info["graph"]["audit"]["resources"]["listeners"]==1,info
-        assert info["modules"]["counter"]["backend"] in ("ftlc-memory","platform-cxx")
+        assert info["modules"]["counter"]["backend"] in ("ftlc-memory","ftlc-native","platform-cxx")
         assert info["resources"]["wire_calls"]==0
         print("PASS Python -> native -> native event", g, info["modules"]["counter"]["backend"],flush=True)
         header = "counter/step.hpp"

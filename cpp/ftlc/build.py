@@ -1,0 +1,119 @@
+"""Build the native FTLC module compiler from a digest-pinned upstream release."""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess as sp
+import sys
+import tarfile
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+LOCK = json.loads((HERE/"release.json").read_bytes())
+VERSION = LOCK["version"]
+WINDOWS = sys.platform == "win32"
+SUFFIX = ".exe" if WINDOWS else ""
+
+
+def fetch(cache, name, offline):
+    target = cache/name
+    expected = LOCK["sha256"][name]
+    if not target.exists():
+        if offline:
+            raise SystemExit(f"Missing offline input {target}")
+        url = f"https://github.com/rysana-os/ftlc/releases/download/{VERSION}/{name}"
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            copy = Path(tmp)/name
+            sp.run(["curl.exe" if WINDOWS else "curl","-fsSL","--retry","4","-o",copy,url],check=True)
+            if sha256(copy.read_bytes()).hexdigest()!=expected:
+                raise SystemExit(f"SHA-256 mismatch for {name}")
+            copy.replace(target)
+    if sha256(target.read_bytes()).hexdigest()!=expected:
+        raise SystemExit(f"SHA-256 mismatch for {name}")
+    return target
+
+
+def change(path, before, after):
+    text = path.read_text(encoding="utf8")
+    if text.count(before)!=1:
+        raise SystemExit(f"Upstream layout changed at {path.name}: {before[:70]}")
+    path.write_text(text.replace(before,after),encoding="utf8",newline="\n")
+
+
+def prepare(src, arch):
+    # One short-lived compiler per unit. No target startup, runtime or exit hooks.
+    change(src/"front/parser.cpp", """    prog_.roots.push_back(rt(HookId::rt_exit));
+    if (!target_start_hook.empty() && runtime_func(target_start_hook))
+        prog_.roots.push_back(rt(target_start_hook));""", "")
+    change(src/"driver/main.cpp", "bool reactor = false;", "bool reactor = true;")
+    backend = src/"arch"/arch/"codegen.cpp"
+    if arch=="x64":
+        change(backend,"return (v->op == Op::GlobalAddr || v->op == Op::StrAddr) && skip_[v->id] == Fold::Remat && !pie_",
+               "return v->op == Op::GlobalAddr && skip_[v->id] == Fold::Remat && !pie_")
+        anchor = "void Executable::write(const char* path) {\n    IR::Module& m = *m_;\n    Image& img = s_->img;"
+    else:
+        anchor = "void Executable::write(const char* path) {\n    IR::Module& m = *m_;"
+        change(backend,"    if constexpr (target_os_macos) {\n        for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));",
+               "    return;\n    if constexpr (target_os_macos) {\n        for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));")
+    change(backend,anchor,anchor+"\n    {\n"+(HERE/(arch+".inc")).read_text("utf8")+"\n    }")
+
+
+def build(out,cache,offline,arch):
+    out.mkdir(parents=True,exist_ok=True)
+    cache.mkdir(parents=True,exist_ok=True)
+    system = {"win32":"windows","linux":"linux","darwin":"macos"}[sys.platform]
+    cpu = {"arm64":"a64","aarch64":"a64","x86_64":"x64","amd64":"x64"}[platform.machine().lower()]
+    if not arch:
+        arch = cpu
+    archive = fetch(cache,f"ftlc-{VERSION}-src.tar.gz",offline)
+    license_file = fetch(cache,"apache-2.0.txt",offline)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        with tarfile.open(archive) as z:
+            z.extractall(tmp,filter="data")
+        root = Path(tmp)/("ftlc-"+VERSION)
+        prepare(root/"src",arch)
+        cc = root/("bootstrap"+SUFFIX)
+        # Upstream has no x64 macOS bootstrap. Build the same unity source
+        # with Clang, adapting Darwin's stat fields for the POSIX host code.
+        intel = system=="macos" and cpu=="x64"
+        if intel:
+            sanity=root/"src/support/sanity.h"
+            change(sanity, "defined(__linux__) &&", "(defined(__linux__) || defined(__APPLE__)) &&")
+            change(sanity,"__clang_major__ < 18","__clang_major__ < 18 && !defined(__apple_build_version__)")
+            cc=shutil.which("clang++")
+            options=["-O1","-w","-fsigned-char","-fbracket-depth=2048",
+                     "-Dst_mtim=st_mtimespec","-Dst_ctim=st_ctimespec"]
+        else:
+            shutil.copyfile(fetch(cache,f"ftlc-{cpu}-{system}",offline),cc)
+            cc.chmod(0o755)
+            options=["-O2","-j2","--cache=off"]
+        gen = root/"build"
+        gen.mkdir()
+        def run(*args):
+            sp.run(args,cwd=root,check=True,timeout=600)
+        def compile(source,name,*flags):
+            exe=gen/(name+SUFFIX)
+            run(cc,"-std=c++23",*options,"-Isrc","-Ibuild",*flags,source,"-o",exe)
+            return exe
+        target = "windows" if arch=="x64" else "macos"
+        flags=["-DFTL_ARCH_"+arch.upper(),"-DFTL_OS_"+target.upper()]
+        run(compile("src/tools/mkembed.cpp","mkembed"),"src","build",arch+"-"+target)
+        run(compile("src/tools/mkimage.cpp","mkimage",*flags),"build/libimage.bin","build/libimage_embed.cpp")
+        worker=compile("src/unity.cpp","rutis-ftlc",*flags,*([] if intel else ["-static"]))
+        run(worker,"--version")
+        shutil.copyfile(root/"LICENSE",out/"FTLC-LICENSE")
+        shutil.copyfile(license_file,out/"FTLC-APACHE-2.0.txt")
+        worker.replace(out/worker.name)
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out",type=Path)
+    parser.add_argument("--cache",type=Path,default=Path("target/ftlc-cache"))
+    parser.add_argument("--offline",action="store_true")
+    parser.add_argument("--arch",choices=("x64","a64"))
+    args=parser.parse_args()
+    build(args.out.resolve(),args.cache.resolve(),args.offline,args.arch)

@@ -80,6 +80,7 @@ if __name__ == "__main__":
     proof["revision"] = revision
     out.mkdir(parents=True,exist_ok=True)
     files = ["lib/"+name for name in proof["images"] if name.startswith("librutis")]
+    files += ["bin/rutis-ftlc","share/rutis/FTLC-LICENSE","share/rutis/FTLC-APACHE-2.0.txt"]
     files += ["include/rutis_ffi.h","share/rutis/manifest.json","share/rutis/LICENSE","share/rutis/OpenSSL-LICENSE"]
     if profile!="macos":
         files += ["share/rutis/COPYING.RUNTIME","share/rutis/COPYING3"]

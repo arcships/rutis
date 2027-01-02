@@ -17,6 +17,7 @@ else
 fi
 out="$PWD/target/$profile"
 mkdir -p "$out/evidence/wheels"
+python -B cpp/ftlc/build.py "$out/ftlc"
 git rev-parse HEAD > "$out/revision"
 python -m pip wheel --no-deps --wheel-dir "$out/evidence/wheels" ./python/rutis
 docker run --rm -v "$PWD:/src:ro" -v "$out:/out" -w /src "$image" sh -ec '
@@ -33,7 +34,7 @@ docker run --rm -v "$PWD:/src:ro" -v "$out:/out" -w /src "$image" sh -ec '
     fi
     sh cpp/distribution/tls.sh /tmp/tls
     cmake -S . -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-        -DRUTIS_FFI=ON -DRUTIS_BUNDLED_OPENSSL=/tmp/tls
+        -DRUTIS_FTLC_DIR=/out/ftlc -DRUTIS_FFI=ON -DRUTIS_BUNDLED_OPENSSL=/tmp/tls
     cmake --build /tmp/build --parallel 3
     cmake --install /tmp/build --prefix /out/sdk
     cmake --install /tmp/build --component Runtime --prefix /out/runtime

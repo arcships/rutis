@@ -14,6 +14,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import package_runtime as pkg
+from native_probe import project
 
 PLUGIN = """
 from rutis import define_plugin
@@ -59,6 +60,7 @@ def run(stage, artifacts, wheels, work, profile=None):
     python = bin_dir / ("python.exe" if pkg.WINDOWS else "python")
     (app/"rutis.json").write_text(json.dumps({"runtimes":{"py":{"python":str(python)}},
         "rows":[{"id":"counter","name":"py:plugin"}]}))
+    config = project(work/"native")
     old = {p.name:digest(p) for p in app.iterdir()}
     env = {k:v for k,v in os.environ.items() if k.upper() in
            ("PATH","SYSTEMROOT","SYSTEMDRIVE","TEMP","TMP","TMPDIR","PATHEXT","COMSPEC",
@@ -69,7 +71,7 @@ def run(stage, artifacts, wheels, work, profile=None):
         for tool in ("rustc","cargo","rutis-host"))]
     if pkg.WINDOWS:
         paths = [p for p in paths if not list(Path(p).glob("libssl*.dll"))]
-    env.update(PATH=os.pathsep.join(paths), PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1",
+    env.update(RUTIS_CXX=str(work/"missing-compiler"),PATH=os.pathsep.join(paths), PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1",
                npm_config_cache=str(work/"npm-cache"), npm_config_offline="true",
                PIP_NO_INDEX="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
     assert all(not shutil.which(n, path=env["PATH"]) for n in ("rustc","cargo","rutis-host"))
@@ -82,6 +84,10 @@ def run(stage, artifacts, wheels, work, profile=None):
 
     def prove(path, *command):
         assert digest(path) == expected["host"]
+        worker=path.with_name(pkg.WORKER)
+        assert digest(worker) == expected["compiler"]["sha256"]
+        assert execute(worker,"--version").startswith("ftlc "+pkg.FTLC+" ")
+        assert execute(*(command or (path,)), "invoke","counter.next","[]",config) == "1"
         assert execute(*(command or (path,)), "invoke","counter.read","[]","rutis.json") == "42"
 
     # No global install, Cargo or dependency lookup outside the local wheel directory.
@@ -105,6 +111,10 @@ def run(stage, artifacts, wheels, work, profile=None):
         with tarfile.open(plain) as tar:
             tar.extractall(archive,filter="data")
     prove(archive/"bin"/pkg.EXE)
+    (archive/"bin"/pkg.WORKER).unlink()
+    p = subprocess.run([archive/"bin"/pkg.EXE,"invoke","counter.next","[]",config],
+                       cwd=app,env=env,text=True,capture_output=True,timeout=30)
+    assert p.returncode and "missing bundled rutis-ftlc" in p.stderr,(p.stdout,p.stderr)
     shutil.rmtree(archive)
     print("PASS relocated archive and removed its complete prefix",flush=True)
 
@@ -164,6 +174,7 @@ def run(stage, artifacts, wheels, work, profile=None):
     print("PASS offline npm launcher, native platform package, uninstall, project intact",flush=True)
     return dict(state="complete", **expected, data_intact=True, rust_tools_on_path=False,
                 python_sdk={sdk.name:digest(sdk)},rehearsal=versions,rejected_before_pack=True,
+                native_calls={"pip":1,"npm":1,"archive":1},missing_compiler_rejected=True,
                 calls={"pip":42,"npm":42,"archive":42},removed=True)
 
 

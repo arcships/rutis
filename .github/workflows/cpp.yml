@@ -186,7 +186,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04","ubuntu-24.04-arm","windows-2025","macos-15-intel","macos-15"]' || '["ubuntu-24.04","windows-2025","macos-15"]') }}
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04","ubuntu-24.04-arm","windows-2025","macos-15-intel","macos-15"]' || '["ubuntu-24.04","windows-2025","macos-15-intel","macos-15"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -204,6 +204,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Build pinned native FTLC module compiler
+        run: python -B cpp/ftlc/build.py target/ftlc-native
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -232,9 +234,9 @@ jobs:
           headers="$(node -p 'require("node:path").resolve(process.execPath, "../../include/node")')"
           test -f "$headers/node_api.h"
           sh cpp/distribution/tls.sh "$RUNNER_TEMP/rutis-tls"
-          cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON -DRUTIS_NODE_HEADERS="$headers" -DRUTIS_BUNDLED_OPENSSL="$RUNNER_TEMP/rutis-tls"
+          cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON "-DRUTIS_FTLC_DIR=${{ github.workspace }}/target/ftlc-native" -DRUTIS_NODE_HEADERS="$headers" -DRUTIS_BUNDLED_OPENSSL="$RUNNER_TEMP/rutis-tls"
       - if: runner.os != 'macOS'
-        run: cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON
+        run: cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON "-DRUTIS_FTLC_DIR=${{ github.workspace }}/target/ftlc-native"
       - run: cmake --build target/cpp --config Release --parallel 3
       - run: cmake --install target/cpp --config Release --prefix target/rutis-cpp
       - name: Verify system-only macOS dependencies and archive the C ABI

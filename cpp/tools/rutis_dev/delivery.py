@@ -195,9 +195,19 @@ def stage(project, target, host):
     binary=target/"bin"
     binary.mkdir()
     shutil.copy2(host,binary/EXE)
+    worker = host.with_name(EXE.replace("-host","-ftlc"))
+    if worker.is_file():
+        shutil.copy2(worker,binary)
+        for name in ("FTLC-LICENSE","FTLC-APACHE-2.0.txt"):
+            for folder in (host.parent,host.parent.parent/"share/rutis",host.parent.parent):
+                if (folder/name).is_file():
+                    shutil.copy2(folder/name,target)
+                    break
+            else:
+                raise ValueError("missing compiler notice "+name)
     for key in ("LICENSE","FTLC-LICENSE","OPENSSL-LICENSE"):
         src=HOME/key
-        if src.is_file():
+        if src.is_file() and not (target/key).exists():
             shutil.copy2(src,target)
     if not (target/"LICENSE").exists() and (HOME.parent/"LICENSE").is_file():
         shutil.copy2(HOME.parent/"LICENSE",target)

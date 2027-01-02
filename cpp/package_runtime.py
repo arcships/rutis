@@ -19,6 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"
 EXE = "rutis-host.exe" if WINDOWS else "rutis-host"
 
+WORKER = EXE.replace("-host","-ftlc")
+FTLC = json.loads((ROOT/"cpp/ftlc/release.json").read_bytes())["version"]
+
 
 def target(image, profile=None):
     # A native Python and a native build are required. Do not mislabel cross
@@ -50,18 +53,21 @@ def inputs(stage):
             raise ValueError("unexpected link: " + rel)
         if path.is_dir():
             continue
-        if rel == "bin/" + EXE or (WINDOWS and re.fullmatch(
+        if rel in ("bin/"+EXE, "bin/"+WORKER) or (WINDOWS and re.fullmatch(
                 r"bin/(?:lib(?:ssl|crypto|eay)|ssleay)[\w.-]*\.dll", rel, re.I)):
             binaries[path.name] = path.read_bytes()
         elif rel in ("share/rutis/LICENSE", "share/rutis/OpenSSL-LICENSE",
+                     "share/rutis/FTLC-LICENSE", "share/rutis/FTLC-APACHE-2.0.txt",
                      "share/rutis/COPYING.RUNTIME", "share/rutis/COPYING3"):
             notices[path.name] = path.read_bytes()
         else:
             raise ValueError("use a fresh --component Runtime prefix, unexpected " + rel)
     if not binaries.get(EXE) or not notices.get("LICENSE"):
         raise ValueError("incomplete Runtime installation")
-    if len(binaries)>1 and not notices.get("OpenSSL-LICENSE"):
+    if any(b.lower().endswith(".dll") for b in binaries) and not notices.get("OpenSSL-LICENSE"):
         raise ValueError("set RUTIS_OPENSSL_LICENSE before staging DLLs")
+    if WORKER in binaries and not all(notices.get(key) for key in ("FTLC-LICENSE","FTLC-APACHE-2.0.txt")):
+        raise ValueError("missing FTLC license")
     return binaries, notices
 
 
@@ -70,7 +76,7 @@ def zipped(name, files):
         for path,data in sorted(files.items()):
             entry = zipfile.ZipInfo(path)
             entry.create_system = 3
-            entry.external_attr = (0o100755 if path.endswith(EXE) else 0o100644) << 16
+            entry.external_attr = (0o100755 if path.endswith((EXE,WORKER)) else 0o100644) << 16
             archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
 
 
@@ -79,7 +85,7 @@ def tarred(name, files):
             tarfile.open(fileobj=gz,mode="w") as archive:
         for path,data in sorted(files.items()):
             entry = tarfile.TarInfo(path)
-            entry.mode = 0o755 if path.endswith((EXE,".mjs")) else 0o644
+            entry.mode = 0o755 if path.endswith((EXE,WORKER,".mjs")) else 0o644
             entry.size = len(data)
             archive.addfile(entry, BytesIO(data))
 
@@ -161,6 +167,8 @@ def package(stage, out, profile=None, *, rc=None, expected_host=None):
             raise ValueError("Linux distribution requires static OpenSSL and GCC notices")
         distribution_audit.inspect(stage/"bin"/EXE,profile,platform.machine().lower())
     system,tag = target(binaries[EXE], profile)
+    if WORKER in binaries:
+        target(binaries[WORKER], profile)
     version = json.loads((ROOT/"node/rutis-host/package.json").read_bytes())["version"]
     line = subprocess.check_output([stage/"bin"/EXE,"--version"],text=True,timeout=15)
     if line.strip() != f"rutis-host {version}-experimental (C++, protocol 5)":
@@ -177,6 +185,8 @@ def package(stage, out, profile=None, *, rc=None, expected_host=None):
                     *node_packages(tmp, version, system, binaries, notices, rc)]
         result = dict(target=system, host=sha256(binaries[EXE]).hexdigest(), files={
             item.name:sha256(item.read_bytes()).hexdigest() for item in packages})
+        if WORKER in binaries:
+            result["compiler"] = dict(version=FTLC, sha256=sha256(binaries[WORKER]).hexdigest())
         for item in packages:
             item.replace(out/item.name)
         manifest = tmp/"runtime.json"
