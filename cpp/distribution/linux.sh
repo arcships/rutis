@@ -23,6 +23,7 @@ docker run --rm -v "$PWD:/src:ro" -v "$out:/out" -w /src "$image" sh -ec '
     if [ -f /etc/alpine-release ]; then
         apk add --no-cache build-base linux-headers cmake perl curl
     else
+        yum install -y perl-core
         export PATH=/opt/python/cp313-cp313/bin:$PATH
         python -m pip install --no-deps cmake==3.31.6
     fi
