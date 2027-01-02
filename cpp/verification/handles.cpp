@@ -1,5 +1,6 @@
 // Exercise the emitted expressions at the signed ABI boundary and page transitions.
 #include "../src/module_handles.hpp"
+#include "../src/contracts.hpp"
 #include <climits>
 #include <initializer_list>
 #include <cstdio>
@@ -19,4 +20,24 @@ int main() {
         }
     }
     std::puts("PASS native handle arithmetic");
+    namespace rule=rutis_checked;
+    for (unsigned a=0;a<9;++a) for (unsigned b=0;b<9;++b) {
+        auto accepts=a==b || (a==4 && b==3);
+        if (rule::accepts(a,b)!=accepts || rule::deferred(a,b)!=(!b || accepts) ||
+            rule::unique(a,b)!=(!a && !b) || rule::linked(a,b)!=(a==1 && b==1) ||
+            rule::escapes(a,b)!=(a==1 && b==1) ||
+            rule::pick(a,b)!=((!a && b==1) || (a==1 && !b))) return 2;
+        for (unsigned c=0;c<9;++c) for (unsigned d=0;d<9;++d) {
+            if (rule::reusable(a,b,c,d)!=(a==1 && b==1 && !c && d==1)) return 3;
+            if (a>=b || c>=d) continue;
+            bool hit=false,all=true;
+            for (auto slot=c;slot<d;++slot) {
+                bool inside=a<=slot && slot<b;
+                hit=hit || inside;
+                all=all && inside;
+            }
+            if (rule::overlap(a,b,c,d)!=hit || rule::covers(a,b,c,d)!=all) return 4;
+        }
+    }
+    std::puts("PASS native contract predicates");
 }

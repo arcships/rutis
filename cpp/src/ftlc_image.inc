@@ -12,7 +12,7 @@ namespace rutis::detail {
 namespace {
 namespace fs=std::filesystem;
 constexpr const char* module_flags[]={
-    "-std=c++23","-O0","--cache=off","-Werror=return-local-addr","-Werror=dangling",
+    "-std=c++23","-O0","--cache=off","--rutis-incremental","-j1","-Werror=return-local-addr","-Werror=dangling",
     "-Werror=use-after-move","-Werror=resource-copy","-Werror=iterator-invalidation"
 };
 static fs::path ftlc_path() {
@@ -79,9 +79,9 @@ struct NativeImage {
         std::ifstream in(output,std::ios::binary|std::ios::ate);
         auto n=in.tellg();
 #if defined(__aarch64__) || defined(_M_ARM64)
-        constexpr char magic[]="RUTIS-A1";
+        constexpr char magic[]="RUTIS-A2";
 #elif defined(__x86_64__) || defined(_M_X64)
-        constexpr char magic[]="RUTIS-X1";
+        constexpr char magic[]="RUTIS-X2";
 #else
 #error "Rutis FTLC requires x86-64 or ARM64"
 #endif

@@ -80,6 +80,6 @@
             word|=u32((target&4095)>>scale)<<10;
         } else fatal("rutis: unsupported data relocation");
     }
-    write_output_file(path,{StringView("RUTIS-A1",8), StringView(reinterpret_cast<const char*>(image.code.data()),image.pos()),
+    write_output_file(path,{StringView("RUTIS-A2",8), StringView(reinterpret_cast<const char*>(image.code.data()),image.pos()),
                             StringView(reinterpret_cast<const char*>(bytes.data()),bytes.size())},false);
     return;

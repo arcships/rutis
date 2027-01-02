@@ -125,6 +125,7 @@ class ReviewTests(unittest.TestCase):
             def receipts(**changes):
                 record = dict(**manifest,python_sdk={sdk:sha(b"sdk")},removed=True,state="complete",
                               native_calls=dict(pip=1,npm=1,archive=1),missing_compiler_rejected=True,
+                              checked_rejection=dict(pip=True,npm=True,archive=True),
                               data_intact=True,rust_tools_on_path=False,calls=dict(pip=42,npm=42,archive=42),
                               rejected_before_pack=True,rehearsal=[
                                   dict(npm=f"{version}-rc.{i}", pip=f"{version}rc{i}+cpp",
@@ -137,7 +138,7 @@ class ReviewTests(unittest.TestCase):
             for changed in (dict(removed=False),dict(rust_tools_on_path=True),dict(calls={"pip":42}),
                             dict(data_intact=False),dict(python_sdk={}),dict(state="incomplete"),
                             dict(rehearsal=[]),dict(rejected_before_pack=False),dict(native_calls={}),
-                            dict(missing_compiler_rejected=False)):
+                            dict(checked_rejection={}),dict(missing_compiler_rejected=False)):
                 receipts(**changed)
                 self.assertRaises(ValueError,check)
             receipts()

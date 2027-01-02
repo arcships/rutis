@@ -21,7 +21,7 @@ struct Module {
         List, Append, Lookup, At, Request, Emit, Reply, Error, Cancelled,
         Parse, Dump, Size, Present, Has, Object, Put, Schedule, Identity,
         Api, Count, Contains, Kind, Null, Boolean, Truth, Real, Decimal,
-        Methods, Next, Failed, Log, Key
+        Methods, Next, Failed, Log, Key, GraphField, GraphRename, GraphNode
     };
     void* owner;
 #if defined(RUTIS_IMAGE) || defined(RUTIS_CPP_ENGINE)
@@ -139,6 +139,31 @@ struct Module {
     Value parallel(const char* name,Value a) const {return emit(name,a,"parallel");}
     Value bail(const char* name,Value a) const {return emit(name,a,"bail");}
     Value waterfall(const char* name,Value a) const {return emit(name,a,"waterfall");}
+    // Graph declarations run during Describe. Identity is the node ID.
+    void graph_field(const char* type,const char* name,const char* kind,
+                     const char* initial=nullptr,const char* previous=nullptr) const {
+        send(GraphField,type,name,reinterpret_cast<Word>(kind),reinterpret_cast<Word>(initial));
+        if (previous) send(GraphRename,type,name,reinterpret_cast<Word>(previous));
+    }
+    Value graph(const char* root) const {
+        auto g=object();
+        put(g,"$rutis_graph",integer(1));
+        put(g,"root",string(root));
+        put(g,"nodes",object());
+        return g;
+    }
+    Value link(const char* id) const {
+        auto v=object();
+        put(v,"$ref",string(id));
+        return v;
+    }
+    void set_node(Value g,const char* id,const char* type,Value fields) const {
+        send(GraphNode,id,type,g.slot,fields.slot);
+    }
+    Value node(Value g,const char* id) const {
+        return get(get(get(g,"nodes"),id),"fields");
+    }
+    Value follow(Value g,Value ref) const {return node(g,text(get(ref,"$ref")));}
     Value next() const {return {send(Next)};}
     void reply(Value value) const {send(Reply,nullptr,nullptr,value.slot);}
     void fail(const char* message) const {send(Error,message);}

@@ -1,5 +1,6 @@
 // CMake backend. Each image is built in its own directory. No shell, no
-// mutation of the project's build files, no reuse of a previous binary.
+// mutation of project files, no persistent cache. Only self-contained FTLC
+// functions can be reused across generations of the same module.
 #include <filesystem>
 #include <fstream>
 #include <cstdlib>
@@ -30,12 +31,39 @@ extern char** environ;
 #endif
 
 #ifdef RUTIS_BUNDLED_FTLC
+#include <map>
 #include "ftlc_image.inc"
 #endif
 namespace rutis::detail {
 namespace {
 namespace fs=std::filesystem;
 using Entry=int(*)(Module*);
+#ifdef RUTIS_BUNDLED_FTLC
+// Each compile gets a private snapshot. A late result can evict a newer
+// snapshot but cannot change the active image or skip a key comparison.
+struct NativeCache {
+    std::mutex mutex;
+    std::map<std::string,std::string> modules;
+    void stage(const std::string& key,const fs::path& dir) {
+        std::ofstream out(dir/"module.bin.prev",std::ios::binary);
+        std::lock_guard guard(mutex);
+        auto found=modules.find(key);
+        if (found!=modules.end()) out<<found->second;
+    }
+    void record(const std::string& key,const fs::path& dir) {
+        auto file=dir/"module.bin.cache";
+        std::error_code ec;
+        auto size=fs::file_size(file,ec);
+        if (ec || !size || size>1024*1024) return;
+        std::string bytes(static_cast<size_t>(size),'\0');
+        if (!std::ifstream(file,std::ios::binary).read(bytes.data(),static_cast<std::streamsize>(size))) return;
+        std::lock_guard guard(mutex);
+        if (modules.size()>=8 && !modules.contains(key)) modules.erase(modules.begin());
+        modules[key]=std::move(bytes);
+    }
+};
+NativeCache cache;
+#endif
 struct Library {
     fs::path dir;
 #ifdef _WIN32
@@ -64,13 +92,14 @@ struct Library {
         fs::remove_all(dir,ec);
     }
 #ifdef RUTIS_BUNDLED_FTLC
-    void compile(const std::string& src, NativeImage& image) {
+    void compile(const std::string& src, NativeImage& image,const std::string& key) {
 #else
     Entry compile(const std::string& src) {
 #endif
         auto file=dir/"unit.cpp";
 #ifdef RUTIS_BUNDLED_FTLC
         auto output=dir/"module.bin";
+        cache.stage(key,dir);
 #else
         auto output=dir/"module.dll";
 #endif
@@ -195,6 +224,7 @@ extern "C" RUTIS_EXPORT int rutis_entry(rutis::Module* m) noexcept {
 #endif
 #ifdef RUTIS_BUNDLED_FTLC
         image.load(output);
+        cache.record(key,dir);
 #else
         if (!entry) throw std::runtime_error("missing C++ entry");
         return entry;
@@ -204,14 +234,14 @@ extern "C" RUTIS_EXPORT int rutis_entry(rutis::Module* m) noexcept {
 }
 #ifdef RUTIS_BUNDLED_FTLC
 const char* module_backend(){return "ftlc-native";}
-Image compile_module(const std::string& source) {
+Image compile_module(const std::string& source,const std::string& key) {
     auto image=std::make_shared<NativeImage>();
-    Library{}.compile(source,*image);
+    Library{}.compile(source,*image,key);
     return [image](Module& frame){image->apply(frame);};
 }
 #else
 const char* module_backend(){return "platform-cxx";}
-Image compile_module(const std::string& source) {
+Image compile_module(const std::string& source,const std::string&) {
     auto lib=std::make_shared<Library>();
     auto entry=lib->compile(source);
     return [lib,entry](Module& frame){

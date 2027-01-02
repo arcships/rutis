@@ -14,12 +14,15 @@ c++ -std=c++20 cpp/verification/handles.cpp -o handles
 ./handles
 ```
 
-成功时包含以下三行。
+成功时包含以下输出。
 
 ```text
-PASS Lean handle arithmetic and generated C++ header
+PASS Lean Handles.lean -> module_handles.hpp
+PASS Lean Contracts.lean -> contracts.hpp
 10380 states generated, 2360 distinct states found, 0 states left on queue.
+9639 states generated, 2889 distinct states found, 0 states left on queue.
 PASS native handle arithmetic
+PASS native contract predicates
 ```
 
 生成结果不同会报 `module_handles.hpp differs from Handles.lean`。修改算术后用 `lean --run cpp/verification/Handles.lean > cpp/src/module_handles.hpp` 重新生成 UTF-8 头文件，审阅差异并重跑测试。
@@ -29,4 +32,47 @@ PASS native handle arithmetic
 - [Lean](Handles.lean) 用同一组表达式做自然数运算和生成 C++。证明覆盖 63 位正值范围、编解码往返、页间互斥、外来页被排除和当前页的位置计算。检查脚本比对生成文件。渲染器、C++ 编译器和原子操作是受信部分。
 - [宿主](../src/module.cpp) 通过原子递增为每次调用分配独立的页，每页 256 个值。每个已加载的宿主映像使用独立的号码空间，耗尽时拒绝分配。页号未持久化。句柄不能跨进程、跨宿主映像传递，也不能用于鉴权。
 - [TLA+](ModuleReload.tla) 在 4 个映像和 3 个并发调用者的范围内检查候选版本隔离、拒绝更新、发布和旧映像保活。它描述事务约束。实际代码用共享所有权保活，另有真机上的模块回归和 Linux 宿主 ASan、UBSan 测试。动态生成的机器码没有经过宿主的 sanitizer 插桩。
-- 目前没有对任意 C++ 指针、跨函数或字段级借用、FTLC 类型检查、增量编译和任意对象图迁移的完整证明。热更新迁移的是显式保存的状态。
+
+## 编译检查与对象图迁移
+
+**插件作者**在 `ftlc-native` 使用普通 C++。FTLC 在类型化 AST 上沿直接调用追踪实参、返回借用、字段偏移和 `Module::Value` 类型。以下代码能通过检查。
+
+```cpp
+using V = rutis::Module::Value;
+struct PairZ { V a,b; };
+V take(PairZ& p) { return std::move(p.a); }
+void use(PairZ& p,rutis::Module& ctx) {
+    take(p);
+    ctx.reply(p.b);
+}
+```
+
+把最后一行改成 `ctx.reply(p.a);`，编译器报 `rutis: use of moved field in 'p' at byte 0`。重新赋值后可读。返回指向局部存储的借用会报 `rutis: borrowed result escapes local storage in 'x'`（函数名为 `x`）。把字符串传给 `ctx.number` 会报 `rutis: incompatible value kind for Module::number`。外层宿主可能只显示 `compile-error`。动态类型在调用时验证，错误示例为 `expected integer`。新版拒绝后旧实例继续服务。
+
+在 `ctx.defining()` 分支声明快照结构。下面的第二版把旧字段 `count` 改为 `score`，添加默认值为 9 的 `bonus`。数值、布尔值和空引用默认值用 JSON 字面量，字符串默认值直接传文本。引用允许空值。
+
+```cpp
+ctx.version(2);
+ctx.graph_field("Node","score","integer",nullptr,"count");
+ctx.graph_field("Node","bonus","integer","9");
+ctx.graph_field("Node","next","ref:Node");
+```
+
+首次启动用 `ctx.graph("a")` 建根，`ctx.link("b")` 表示指向 b 的引用。用 `ctx.set_node(g,"a","Node",fields)` 录入或替换节点，用 `ctx.save(g)` 提交。读取用 `ctx.node(g,"a")` 或 `ctx.follow(g,ref)`，返回的是字段副本。重载时宿主先在临时表按 ID 完成迁移，再启动候选实例并校验提交。缺少目标时报 `dangling or mistyped graph reference: a.next`，无映射的旧字段会报 `unmapped graph field: a`。[`GRAPH` 完整示例](../tests/checked_modules.py)包含环、共享边和失败回退。`$rutis_graph`、`root`、`nodes` 组合保留给图快照。普通快照继续走已有路径。
+
+**发行维护者**在 `source-modules` 中可见以下输出。
+
+```text
+PASS incremental = clean native image, (reused, generated) (0, 8) (1, 7) (0, 8)
+PASS field ownership, alias, branch, loop, borrow escape and SDK typing
+PASS cyclic graph, alias, defaults, rename, failed save and rollback
+```
+
+第一行的数量随目标和源码变化。pip、npm、归档安装测试均要求捆绑编译器能运行正确模块、拒绝错误实参。终端用户无须安装 Lean、Java 或系统 C++ 工具链。
+
+## 验证边界
+
+- [Contracts.lean](Contracts.lean) 证明半开区间冲突、偏移链、分支合并、重新赋值、借用逃逸判定、已知和延迟类型检查。生成的 [C++ 判定函数](../src/contracts.hpp) 用于 [FTLC](../ftlc/ownership.inc) 与 [宿主](../src/module.cpp)。分支合并保留可能已移动的范围。循环检查两轮。递归引用、调用层数超过 64 或单个入口超过百万次表达式访问会被拒绝。间接调用、特殊别名、指针算术、并发数据竞争和完整 C++ 语义没有证明。
+- [增量后端](../ftlc/incremental.inc) 每次重做模块前端检查和链接。仅复用完整键一致、无重定位的单块整数叶函数。每个宿主至多缓存 8 个模块，每个最多 1 MiB。缓存存在内存中，经私有目录交给随包编译器。证明假设缓存条目来自同一确定性后端、键完整且内容可信，给出逐函数和整批选择与干净生成等价。真实机器码另做字节对照。
+- [迁移](../src/module_graph.inc) 的 Lean 模型证明载荷转换成功时保留 ID 和边，转换失败时保留原图。字段按旧身份对应。TLC 穷举 3 个节点各 1 条出边的全部图及分步迁移和读取交错。实际迁移支持多条边。原生对象地址、任意指针、文件句柄、插件自行写入的新图均在拓扑证明之外。
+- 受信部分包括 FTLC 的解析、降级、实参映射和机器码生成，C++ 的控制流遍历、缓存键构造、图序列化与提交，以及 Lean 表达式到 C++ 的打印器。CI 比对生成头、执行原生判定穷举和行为测试。重新生成用 `lean --run cpp/verification/Contracts.lean > cpp/src/contracts.hpp`。不一致会报 `contracts.hpp differs from Contracts.lean`。

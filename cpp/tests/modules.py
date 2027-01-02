@@ -217,8 +217,17 @@ void plugin(rutis::Module& ctx) {
             rejected(method)
         assert call("audit.many")==42
         print("PASS call-scoped handles, reload, invalid signed values and multiple pages",flush=True)
+        from checked_modules import graph,compiler
+        backend=info["modules"]["counter"]["backend"]
+        def send(target):
+            p.stdin.write(json.dumps(dict(op="call",target=target,args=[]))+"\n")
+            p.stdin.flush()
+            return json.loads(read()[7:])
+        graph(root,cfg,edit,call,send,backend)
         request("shutdown")
         assert p.wait(timeout=15)==0
+        if backend=="ftlc-native":
+            compiler(HOST.with_name("rutis-ftlc"+HOST.suffix))
     finally:
         if p.poll() is None:
             p.kill()

@@ -22,7 +22,7 @@
 
 ### 直接加载 C++ 插件
 
-标准宿主现在识别 `cpp:counter`。见[源码插件指南](modules.md)、[两个 C++ 插件与 Python 的项目](examples/modules/rutis.json)、[状态迁移示例](examples/modules/updates/counter-v2.cpp)和[验收测试](tests/modules.py)。仅对可信代码运行 `check`、`dev`、`run` 或 `invoke`。候选发行包附带[锁定的 FTLC 0.6.2 模块编译器](ftlc/release.json)。宿主启动它编译可信源码，在进程内映射并执行返回的机器码。Windows 开发版内嵌 FTLC 0.4.27。重新加载按模块和受影响的消费者换代。插件通过显式状态快照迁移。
+标准宿主现在识别 `cpp:counter`。见[源码插件指南](modules.md)、[两个 C++ 插件与 Python 的项目](examples/modules/rutis.json)、[状态迁移示例](examples/modules/updates/counter-v2.cpp)和[验收测试](tests/modules.py)。仅对可信代码运行 `check`、`dev`、`run` 或 `invoke`。候选发行包附带[锁定的 FTLC 0.6.2 模块编译器](ftlc/release.json)。宿主启动它编译可信源码，在进程内映射并执行返回的机器码。Windows 开发版内嵌 FTLC 0.4.27。重新加载按模块和受影响的消费者换代。插件通过显式状态快照迁移。新版随包编译器执行跨函数字段检查，并复用符合条件的叶函数。宿主支持按稳定 ID 迁移图快照。详见[验证范围与运行示例](verification/README.md)。
 
 `Host::inspect()` 和 stdio 的 `inspect` 返回依赖绑定、代次、服务方法、模块文件和资源计数。应用发起的原生、进程和远程服务调用均可使用 `Host::call_async`。通过 `poll` 收取结果。插件内部的同步调用仍走原有等待环检测。可向 Core 或 Host 注入 `Executor`。需要单独结束阻塞或故障插件时使用进程隔离。
 

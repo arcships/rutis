@@ -1,6 +1,7 @@
 #include <rutis/runtime.hpp>
 #include "module_engine.hpp"
 #include "module_handles.hpp"
+#include "contracts.hpp"
 #include <algorithm>
 #include <vector>
 #include <atomic>
@@ -15,7 +16,9 @@ namespace rutis {
 namespace {
 using namespace detail;
 using Word=Module::Word;
+#include "module_graph.inc"
 struct Definition {
+    GraphSchema graph;
     Names inject, optional, events;
     struct Timer {std::string name; Word ms; bool repeat;};
     std::vector<Timer> timers;
@@ -78,6 +81,11 @@ struct Frame {
         }
         throw std::runtime_error("invalid or stale module value");
     }
+    Json& checked(Word id,unsigned expected,const char* message) {
+        auto& v=value(id);
+        if (!rutis_checked::accepts(expected,module_kind(v))) throw std::runtime_error(message);
+        return v;
+    }
     Word text(std::string data) {
         strings.push_back(std::move(data));
         return reinterpret_cast<Word>(strings.back().c_str());
@@ -100,6 +108,9 @@ struct Frame {
         if (definition) {
             auto& d=*definition;
             switch (op) {
+            case M::GraphField:
+                d.graph.declare(a,b,reinterpret_cast<const char*>(x),reinterpret_cast<const char*>(y));break;
+            case M::GraphRename:d.graph.rename(a,b,reinterpret_cast<const char*>(x));break;
             case M::Require:d.inject.insert(a);break;
             case M::Optional:d.optional.insert(a);break;
             case M::Provide:{
@@ -122,6 +133,15 @@ struct Frame {
             return 0;
         }
         switch (op) {
+        case M::GraphNode:{
+            if (!a || !*a || !b || !*b || !value(y).is_object())
+                throw std::runtime_error("invalid graph node");
+            auto& table=value(x).at("nodes");
+            if (table.contains(a) && table.at(a).at("type")!=b)
+                throw std::runtime_error("graph node changed class");
+            table[a]=Json{{"type",b},{"fields",value(y)}};
+            return 0;
+        }
         case M::Identity:return text(ctx->id());
         case M::Configuration:return add(*config);
         case M::Cancelled:return ctx->cancelled();
@@ -143,30 +163,28 @@ struct Frame {
         }
         case M::Null:return add(nullptr);
         case M::Boolean:return add(bool(x));
-        case M::Truth:return value(x).get<bool>();
+        case M::Truth:return checked(x,2,"expected boolean").get<bool>();
         case M::Real:{
             auto n=*reinterpret_cast<const double*>(x);
             if (!std::isfinite(n)) throw std::runtime_error("expected finite number");
             return add(n);
         }
-        case M::Decimal:*reinterpret_cast<double*>(y)=value(x).get<double>();return 0;
+        case M::Decimal:*reinterpret_cast<double*>(y)=checked(x,4,"expected number").get<double>();return 0;
         case M::Methods:return add(ctx->methods(a));
         case M::Log:std::cerr<<"["<<ctx->id()<<"] "<<a<<'\n';return 0;
         case M::Next:
             if (!next || !*next) throw std::runtime_error("next requires a waterfall listener");
             return add((*next)());
-        case M::Number:
-            if (!value(x).is_number_integer()) throw std::runtime_error("expected integer");
-            return std::stoll(value(x).dump());
-        case M::Text:return text(value(x).text());
+        case M::Number:return std::stoll(checked(x,3,"expected integer").dump());
+        case M::Text:return text(checked(x,5,"expected string").text());
         case M::Integer:return add(x);
         case M::String:return add(a);
         case M::List:return add(Json::array());
         case M::Object:return add(Json::object());
         case M::Append:value(x).push_back(value(y));return 0;
         case M::Put:value(x)[a]=value(y);return 0;
-        case M::Lookup:return add(value(x).at(a));
-        case M::At:return add(value(x).at(size_t(y)));
+        case M::Lookup:return add(checked(x,7,"expected object").at(a));
+        case M::At:return add(checked(x,6,"expected array").at(size_t(y)));
         case M::Request:return add(ctx->call(a,b,value(x)));
         case M::Has:return ctx->has(a);
         case M::Emit:return add(ctx->dispatch(a,b,value(x)));
@@ -187,6 +205,7 @@ struct Loaded {
         f.definition=&decl;
         entry(f.api);
         if (!f.error.empty()) throw std::runtime_error(f.error);
+        decl.graph.check();
     }
     Json run(Context ctx,const Json& config,Module::Phase phase,const std::string& name="",
              const std::string& op="",const Json& args=Json::array(),const EventNext* next=nullptr) const {
@@ -196,9 +215,21 @@ struct Loaded {
         f.args=&args;
         f.next=next;
         if (phase!=Module::Stop) f.saved=ctx.snapshot();
+        bool graph=!decl.graph.types.empty();
+        if (phase==Module::Start && ctx.previous_version()) {
+            if (graph) {
+                f.saved=decl.graph.migrate(f.saved,true);
+                f.dirty=true;
+            } else if (f.saved.is_object() && f.saved.contains("$rutis_graph") &&
+                       f.saved.contains("nodes") && f.saved.contains("root"))
+                throw std::runtime_error("missing graph declaration");
+        }
         entry(f.api);
         if (!f.error.empty()) throw std::runtime_error(f.error);
-        if (f.dirty && phase!=Module::Stop) ctx.save(std::move(f.saved));
+        if (phase!=Module::Stop) {
+            if (graph && (f.dirty || phase==Module::Start)) f.saved=decl.graph.migrate(f.saved,false);
+            if (f.dirty) ctx.save(std::move(f.saved));
+        }
         return f.result;
     }
 };
@@ -315,7 +346,7 @@ RuntimePlan cpp_module(const std::string& name,const Json& settings,const std::f
     auto path=utf8(sources.files.front());
     RuntimePlan plan{path,{},std::move(sources.files)};
     plan.instantiate=[src=std::move(src),path]{
-        try {return load(compile_module(src),module_backend());}
+        try {return load(compile_module(src,path),module_backend());}
         catch (const std::exception& e) {throw std::runtime_error(path+": "+e.what());}
     };
     return plan;

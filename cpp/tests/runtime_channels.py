@@ -97,6 +97,15 @@ def run(stage, artifacts, wheels, work, profile=None):
         assert execute(worker,"--version").startswith("ftlc "+pkg.FTLC+" ")
         assert execute(*(command or (path,)), "invoke","counter.next","[]",config) == "1"
         assert execute(*(command or (path,)), "invoke","counter.read","[]","rutis.json") == "42"
+        source=config.parent/"counter/plugin.cpp"
+        original=source.read_bytes()
+        try:
+            source.write_bytes(original+b'\nvoid invalid(rutis::Module& ctx){ctx.number(ctx.string("bad"));}\n')
+            bad=subprocess.run([*(command or (path,)), "invoke","counter.next","[]",config],
+                               cwd=app,env=env,text=True,errors="replace",capture_output=True,timeout=60)
+            assert bad.returncode and "compile-error" in bad.stderr,bad
+        finally:
+            source.write_bytes(original)
 
     # No global install, Cargo or dependency lookup outside the local wheel directory.
     [wheel] = [artifacts/n for n in expected["files"] if n.endswith(".whl")]
@@ -183,6 +192,7 @@ def run(stage, artifacts, wheels, work, profile=None):
     return dict(state="complete", **expected, data_intact=True, rust_tools_on_path=False,
                 python_sdk={sdk.name:digest(sdk)},rehearsal=versions,rejected_before_pack=True,
                 native_calls={"pip":1,"npm":1,"archive":1},missing_compiler_rejected=True,
+                checked_rejection=dict(pip=True,npm=True,archive=True),
                 calls={"pip":42,"npm":42,"archive":42},removed=True)
 
 

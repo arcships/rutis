@@ -110,6 +110,7 @@ def check_channels(target, host, directory, profile=None, licenses=None):
     compiler = proof.get("compiler", {})
     require(compiler.get("version")==read(audit.ROOT/"cpp/ftlc/release.json")["version"]
             and SHA.fullmatch(compiler.get("sha256","")) and proof.get("missing_compiler_rejected") is True
+            and proof.get("checked_rejection")==dict(pip=True,npm=True,archive=True)
             and proof.get("native_calls")==dict(pip=1,npm=1,archive=1),"missing native FTLC evidence")
     worker = exe.replace("-host","-ftlc")
     require(proof["state"]=="complete" and proof["data_intact"] and proof["removed"]

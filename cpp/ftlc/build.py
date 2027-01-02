@@ -49,12 +49,42 @@ def prepare(src, arch):
     if (!target_start_hook.empty() && runtime_func(target_start_hook))
         prog_.roots.push_back(rt(target_start_hook));""", "")
     change(src/"driver/main.cpp", "bool reactor = false;", "bool reactor = true;")
+    shutil.copyfile(HERE.parent/"src/contracts.hpp",src/"rutis_contracts.hpp")
+    change(src/"driver/main.cpp","namespace Ftl::Backend {",
+           '#include "rutis_contracts.hpp"\n'+(HERE/"ownership.inc").read_text("utf8")+
+           "\nnamespace Ftl::Backend {")
+    change(src/"driver/main.cpp","Program prog = parse(lx, user_start, cxx);",
+           "Program prog = parse(lx, user_start, cxx);\n    if (!diag_errors()) Ftl::RutisFlow::check(prog);")
     backend = src/"arch"/arch/"codegen.cpp"
+    fingerprint=sha256(f"{arch}/{sys.platform}".encode())
+    for dep in ("release.json","build.py","incremental.inc","ownership.inc",arch+".inc","../src/contracts.hpp"):
+        fingerprint.update((HERE/dep).read_bytes())
+    cache=(HERE/"incremental.inc").read_text("utf8").replace("@WORKER_ID@",fingerprint.hexdigest())
+    change(backend,"namespace Ftl::Backend {",'#include "rutis_contracts.hpp"\n'+cache+"\nnamespace Ftl::Backend {")
+    driver=src/"driver/main.cpp"
+    change(driver,'else if (a == "--cache" ||', 'else if (a == "--rutis-incremental") Ftl::RutisCache::requested=true;\n        else if (a == "--cache" ||')
+    change(driver,"Ftl::RutisFlow::check(prog);",
+           "Ftl::RutisFlow::check(prog);\n    if (opt.opt_level==0) Ftl::RutisCache::begin(opt.output);")
+    change(driver,"exe.write(opt.output.c_str());","exe.write(opt.output.c_str());\n        Ftl::RutisCache::finish(opt.output);")
     if arch=="x64":
+        change(backend,"code_of(f, *m_, opts_, out, s_->pool);","""auto key=RutisCache::keyOf(f);
+        if (!RutisCache::restore(key,out.a.code)) {
+            code_of(f, *m_, opts_, out, s_->pool);
+            if (!out.entry && !out.line_aligned && !out.frame_bytes && !out.spill_slots &&
+                out.calls.empty() && out.abs.empty() && out.asm_calls.empty() && out.pool.empty())
+                RutisCache::save(key,out.a.code);
+        }""")
         change(backend,"return (v->op == Op::GlobalAddr || v->op == Op::StrAddr) && skip_[v->id] == Fold::Remat && !pie_",
                "return v->op == Op::GlobalAddr && skip_[v->id] == Fold::Remat && !pie_")
         anchor = "void Executable::write(const char* path) {\n    IR::Module& m = *m_;\n    Image& img = s_->img;"
     else:
+        generate="generate(&f, *m_, *code, opts_.optimize, target_os_macos || opts_.debug || opts_.frame_pointer);"
+        change(backend,generate,"""auto key=RutisCache::keyOf(f);
+    if (!RutisCache::restore(key,code->a.code)) {
+        """+generate+"""
+        if (!code->tables && (code->pool==SIZE_MAX || code->pool==code->a.pos()) && code->calls.empty() && code->data.empty() && code->code_words.empty())
+            RutisCache::save(key,code->a.code);
+    }""")
         anchor = "void Executable::write(const char* path) {\n    IR::Module& m = *m_;"
         change(backend,"    if constexpr (target_os_macos) {\n        for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));",
                "    return;\n    if constexpr (target_os_macos) {\n        for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));")
@@ -117,7 +147,7 @@ def build(out,cache,offline,arch):
                          'long long probe(int a,int b,int c,int d) { return a+b+c+d; }\n',encoding="ascii")
         image = gen/"probe.bin"
         run(worker,"-std=c++23","-O0","--cache=off",probe,"-o",image)
-        marker = b"RUTIS-X1" if arch=="x64" else b"RUTIS-A1"
+        marker = b"RUTIS-X2" if arch=="x64" else b"RUTIS-A2"
         data=image.read_bytes()
         if not data.startswith(marker) or len(data)<=len(marker):
             raise SystemExit("Invalid native FTLC module format")

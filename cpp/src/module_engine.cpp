@@ -9,7 +9,7 @@
 #include "compiler.hpp"
 namespace rutis::detail {
 const char* module_backend() {return "ftlc-memory";}
-Image compile_module(const std::string& source) {
+Image compile_module(const std::string& source,const std::string&) {
     // FTLC owns a single compiler arena. No lock is held during plugin work.
     static std::mutex lock;
     std::lock_guard guard(lock);
@@ -32,7 +32,7 @@ long long rutis_apply(int lo,int hi,int,int) {
 #else
 namespace rutis::detail {
 const char* module_backend() {return "unavailable";}
-Image compile_module(const std::string&) {
+Image compile_module(const std::string&,const std::string&) {
     throw std::runtime_error("source plugins require the module-enabled Rutis host");
 }
 }
