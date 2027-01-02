@@ -434,6 +434,8 @@ async function fileOf(plugin) {
  */
 export function host({ services = {} } = {}) {
   const rows = []
+  const applying = new Set()
+  let drain
   let withdrawShared
   let closed = false
   const self = {
@@ -461,54 +463,70 @@ export function host({ services = {} } = {}) {
       const unloaded = async undo => {
         if (!closed) return
         await undo?.()
-        await self.unload()
         throw new PluginTestError('the host is unloaded')
       }
       const file = received ? undefined : await fileOf(plugin)
       trace('load-start', { row: rowId ?? plugin.name ?? null, received })
       await unloaded()
-      control = await runtime()
-      await unloaded()
-      withdrawShared ??= await provide(services)
-      await unloaded()
-      const withdrawOwn = await provide(own)
-      await unloaded(withdrawOwn)
-      // The row's id is the plugin's name: the one the test gives, else the
-      // plugin's own, else its package's (a plugin module's `index.ts` takes
-      // its package's name); `-2`, `-3`… while one is taken.
-      const base = rowId ?? plugin.name ?? (received ? undefined : packageName(file))
-      const options = { ...(base === undefined ? {} : { name: base }), ...(rowId === undefined ? {} : { id: rowId }), ...(isolate === undefined ? {} : { isolate }) }
-      let id, provides
-      try {
-        if (received) {
-          ({ id, provides } = await ask('loadDefinition', plugin, config ?? null, options))
-        } else {
-          id = await ask('load', file, config ?? null, options)
+      const driver = await runtime()
+      // An abandoned startup can stay unresolved (#997). Join only work
+      // admitted on a live driver, before it can publish a service.
+      if (closed) throw new PluginTestError('the host is unloaded')
+      control = driver
+      const task = apply()
+      applying.add(task)
+      try { return await task } finally { applying.delete(task) }
+
+      async function apply() {
+        withdrawShared ??= await provide(services)
+        await unloaded()
+        const withdrawOwn = await provide(own)
+        await unloaded(withdrawOwn)
+        // The row's id is the plugin's name: the one the test gives, else the
+        // plugin's own, else its package's (a plugin module's `index.ts` takes
+        // its package's name); `-2`, `-3`… while one is taken.
+        const base = rowId ?? plugin.name ?? (received ? undefined : packageName(file))
+        const options = { ...(base === undefined ? {} : { name: base }), ...(rowId === undefined ? {} : { id: rowId }), ...(isolate === undefined ? {} : { isolate }) }
+        let id, provides
+        try {
+          if (received) {
+            ({ id, provides } = await ask('loadDefinition', plugin, config ?? null, options))
+          } else {
+            id = await ask('load', file, config ?? null, options)
+          }
+        } catch (error) {
+          trace('load-failed', { row: rowId ?? plugin.name ?? null, code: error?.code ?? null })
+          await withdrawOwn()
+          throw new PluginTestError(error?.message ?? String(error), { code: error?.code, data: error?.data })
         }
-      } catch (error) {
-        trace('load-failed', { row: rowId ?? plugin.name ?? null, code: error?.code ?? null })
-        await withdrawOwn()
-        throw new PluginTestError(error?.message ?? String(error), { code: error?.code, data: error?.data })
+        trace('load-applied', { row: id })
+        const row = loaded(id, received ? { provides } : plugin, withdrawOwn, received)
+        rows.push(row)
+        await row.refresh()
+        trace('load-refreshed', { row: id })
+        await unloaded()
+        return row.api
       }
-      trace('load-applied', { row: id })
-      const row = loaded(id, received ? { provides } : plugin, withdrawOwn, received)
-      await row.refresh()
-      trace('load-refreshed', { row: id })
-      rows.push(row)
-      await unloaded()
-      return row.api
     },
     /** Unload every row, latest first. */
-    async unload() {
-      trace('host-unload-start', { rows: rows.length })
+    unload() {
       closed = true
-      for (const row of [...rows].reverse()) await row.unload()
-      await withdrawShared?.()
-      withdrawShared = undefined
-      trace('host-unload-end')
+      return drain ??= unloadRows()
     },
     ...emitters(undefined),
   }
+
+  async function unloadRows() {
+    // A test may end between sending load and receiving its row ID. Even
+    // when rows is empty, the host may already own that row's services.
+    trace('host-unload-start', { rows: rows.length })
+    await Promise.allSettled(applying)
+    for (const row of [...rows].reverse()) await row.unload()
+    await withdrawShared?.()
+    withdrawShared = undefined
+    trace('host-unload-end')
+  }
+
   testEnded?.(() => {
     trace('test-ended')
     // A test that timed out may leave a call that never returns: unloading
