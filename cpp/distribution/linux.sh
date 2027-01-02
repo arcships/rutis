@@ -23,7 +23,11 @@ docker run --rm -v "$PWD:/src:ro" -v "$out:/out" -w /src "$image" sh -ec '
     if [ -f /etc/alpine-release ]; then
         apk add --no-cache build-base linux-headers cmake perl curl
     else
-        yum install -y perl-core
+        yum install -y perl-core cpio
+        if [ "$(uname -m)" = x86_64 ]; then
+            sh cpp/distribution/gcc11.sh
+            export PATH=/opt/rh/devtoolset-11/root/usr/bin:$PATH CC=gcc CXX=g++
+        fi
         export PATH=/opt/python/cp313-cp313/bin:$PATH
         python -m pip install --no-deps cmake==3.31.6
     fi

@@ -53,6 +53,76 @@ jobs:
           path: target/${{ matrix.abi }}/evidence/
           if-no-files-found: error
 
+  dim-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: arcships/dim
+          ref: f6ea5e1414ecf4941f20fdfa0c94aaed5b912035
+          path: target/dim
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: dim-cache
+        with:
+          path: target/downstream/transport_flow
+          key: dim-linux-release-v1-${{ hashFiles('target/dim/Cargo.lock','target/dim/rust-toolchain.toml','cpp/tests/dim/switch.rs','cpp/tests/dim/build.py') }}
+      - name: Compile the pinned App Server and its transport tests
+        if: steps.dim-cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          python3 -B cpp/tests/dim/build.py target/dim target/downstream/transport_flow
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dim-test-runner
+          path: target/downstream/transport_flow
+          if-no-files-found: error
+          retention-days: 2
+
+  dim:
+    needs: [distribution, dim-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: arcships/dim
+          ref: f6ea5e1414ecf4941f20fdfa0c94aaed5b912035
+          path: target/dim
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dim-test-runner
+          path: target/downstream
+      - uses: actions/download-artifact@v4
+        with:
+          name: unix-ubuntu-24.04-gnu
+          path: target/unix
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: target/dim/.node-version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: target/dim/runtime/native-sharing/go.mod
+          cache-dependency-path: target/dim/runtime/native-sharing/go.sum
+      - run: bash cpp/tests/dim/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dim-switch
+          path: target/downstream/dim.json
+          if-no-files-found: error
+
   boundaries:
     runs-on: ubuntu-latest
     strategy:
