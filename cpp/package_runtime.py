@@ -167,8 +167,12 @@ def package(stage, out, profile=None, *, rc=None, expected_host=None):
             raise ValueError("Linux distribution requires static OpenSSL and GCC notices")
         distribution_audit.inspect(stage/"bin"/EXE,profile,platform.machine().lower())
     system,tag = target(binaries[EXE], profile)
-    if WORKER in binaries:
-        target(binaries[WORKER], profile)
+    if not binaries.get(WORKER):
+        raise ValueError("candidate requires the bundled rutis-ftlc compiler")
+    target(binaries[WORKER], profile)
+    version_line = subprocess.check_output([stage/"bin"/WORKER,"--version"],text=True,timeout=15)
+    if not version_line.startswith("ftlc "+FTLC+" "):
+        raise ValueError("wrong FTLC version")
     version = json.loads((ROOT/"node/rutis-host/package.json").read_bytes())["version"]
     line = subprocess.check_output([stage/"bin"/EXE,"--version"],text=True,timeout=15)
     if line.strip() != f"rutis-host {version}-experimental (C++, protocol 5)":
@@ -185,8 +189,7 @@ def package(stage, out, profile=None, *, rc=None, expected_host=None):
                     *node_packages(tmp, version, system, binaries, notices, rc)]
         result = dict(target=system, host=sha256(binaries[EXE]).hexdigest(), files={
             item.name:sha256(item.read_bytes()).hexdigest() for item in packages})
-        if WORKER in binaries:
-            result["compiler"] = dict(version=FTLC, sha256=sha256(binaries[WORKER]).hexdigest())
+        result["compiler"] = dict(version=FTLC, sha256=sha256(binaries[WORKER]).hexdigest())
         for item in packages:
             item.replace(out/item.name)
         manifest = tmp/"runtime.json"

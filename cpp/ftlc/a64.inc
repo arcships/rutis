@@ -4,6 +4,8 @@
     Function* root=m.host_exports[0].first;
     if (root->params.size()!=4 || root->ret_ty!=Ty::I64)
         fatal("rutis: unexpected entry signature");
+    for (Ty t : root->params)
+        if (t!=Ty::I32) fatal("rutis: unexpected entry parameter");
     A64Asm image;
     Vec<Function*> work{root};
     Vec<CallFix> calls;
@@ -77,6 +79,6 @@
             word|=u32((target&4095)>>scale)<<10;
         } else fatal("rutis: unsupported data relocation");
     }
-    write_output_file(path,{StringView(reinterpret_cast<const char*>(image.code.data()),image.pos()),
+    write_output_file(path,{StringView("RUTIS-A1",8), StringView(reinterpret_cast<const char*>(image.code.data()),image.pos()),
                             StringView(reinterpret_cast<const char*>(bytes.data()),bytes.size())},false);
     return;

@@ -99,7 +99,7 @@ def build(out,cache,offline,arch):
         gen = root/"build"
         gen.mkdir()
         def run(*args):
-            sp.run(args,cwd=root,check=True,timeout=600)
+            sp.run(args,cwd=root,check=True,timeout=1200 if intel else 600)
         def compile(source,name,*flags):
             exe=gen/(name+SUFFIX)
             run(cc,"-std=c++23",*options,"-Isrc","-Ibuild",*flags,source,"-o",exe)

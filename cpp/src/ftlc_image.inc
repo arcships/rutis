@@ -1,6 +1,7 @@
 // Included by portable_module.inc. The compiler is part of the installed
 // package. Never resolve it from PATH, the plugin's project or a shell.
 #include <cstdint>
+#include <memory>
 #include <cstring>
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -10,6 +11,10 @@
 namespace rutis::detail {
 namespace {
 namespace fs=std::filesystem;
+constexpr const char* module_flags[]={
+    "-std=c++23","-O0","--cache=off","-Werror=return-local-addr","-Werror=dangling",
+    "-Werror=use-after-move","-Werror=resource-copy","-Werror=iterator-invalidation"
+};
 static fs::path ftlc_path() {
     static const int anchor=1;
 #ifdef _WIN32
@@ -69,8 +74,19 @@ struct NativeImage {
     void load(const fs::path& output) {
         std::ifstream in(output,std::ios::binary|std::ios::ate);
         auto n=in.tellg();
-        if (n<=0 || n>64*1024*1024) throw std::runtime_error("invalid FTLC image size");
-        length=size_t(n);
+#if defined(__aarch64__) || defined(_M_ARM64)
+        constexpr char magic[]="RUTIS-A1";
+#elif defined(__x86_64__) || defined(_M_X64)
+        constexpr char magic[]="RUTIS-X1";
+#else
+#error "Rutis FTLC requires x86-64 or ARM64"
+#endif
+        char header[sizeof(magic)-1];
+        if (n<=std::streamoff(sizeof(header)) || n>64*1024*1024)
+            throw std::runtime_error("invalid FTLC image size");
+        if (!in.seekg(0).read(header,sizeof(header)) || std::memcmp(header,magic,sizeof(header)))
+            throw std::runtime_error("incompatible FTLC module format");
+        length=size_t(n)-sizeof(header);
 #ifdef _WIN32
         memory=VirtualAlloc(nullptr,length,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
 #else
@@ -79,7 +95,7 @@ struct NativeImage {
 #endif
         if (!memory) throw std::runtime_error("cannot allocate FTLC image");
         auto bytes=static_cast<char*>(memory);
-        if (!in.seekg(0).read(bytes,std::streamsize(length))) throw std::runtime_error("truncated FTLC image");
+        if (!in.read(bytes,std::streamsize(length))) throw std::runtime_error("truncated FTLC image");
 #ifdef _WIN32
         DWORD previous;
         if (!VirtualProtect(memory,length,PAGE_EXECUTE_READ,&previous) ||

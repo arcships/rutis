@@ -1,5 +1,9 @@
 #include <rutis/runtime.hpp>
 #include "module_engine.hpp"
+#include "module_handles.hpp"
+#include <algorithm>
+#include <vector>
+#include <atomic>
 #include "paths.hpp"
 #include <deque>
 #include <cmath>
@@ -25,6 +29,17 @@ struct Definition {
 extern "C" __attribute__((import_module("kernel32.dll"),import_name("GetModuleHandleA"))) void* module_handle(const char*);
 extern "C" __attribute__((import_module("kernel32.dll"),import_name("GetProcAddress"))) void* module_address(void*,const char*);
 #endif
+// Allocate once per 256 values. Interleaved calls get disjoint page numbers.
+// Never recycle a page, even on a rejected reload or failed callback.
+using Page=unsigned long long;
+std::atomic<Page> next_page{1};
+Page reserve_page() {
+    auto p=next_page.load();
+    for (;;) {
+        if (p>handles::last_page()) throw std::runtime_error("module value space exhausted");
+        if (next_page.compare_exchange_weak(p,p+1)) return p;
+    }
+}
 struct Frame {
     Module api;
     Definition* definition=nullptr;
@@ -33,6 +48,7 @@ struct Frame {
     const EventNext* next=nullptr;
     Json result,saved;
     bool dirty=false;
+    std::vector<Page> pages;
     std::deque<Json> values;
     std::deque<std::string> strings;
     std::string error;
@@ -46,10 +62,22 @@ struct Frame {
         :api{this,dispatch,phase,name,op} {}
 #endif
     Word add(Json v) {
+        const auto offset=handles::slot(values.size());
+        if (!offset) pages.push_back(reserve_page());
         values.push_back(std::move(v));
-        return Word(values.size());
+        return Word(handles::pack(pages.back(),offset));
     }
-    Json& value(Word id) {return values.at(size_t(id-1));}
+    Json& value(Word id) {
+        if (id>0) {
+            auto page=handles::page(Page(id));
+            auto it=std::lower_bound(pages.begin(),pages.end(),page);
+            if (it!=pages.end() && *it==page) {
+                auto pos=handles::index(Page(id),Page(it-pages.begin()));
+                if (pos<values.size()) return values[size_t(pos)];
+            }
+        }
+        throw std::runtime_error("invalid or stale module value");
+    }
     Word text(std::string data) {
         strings.push_back(std::move(data));
         return reinterpret_cast<Word>(strings.back().c_str());

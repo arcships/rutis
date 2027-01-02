@@ -117,7 +117,11 @@ extern "C" RUTIS_EXPORT int rutis_entry(rutis::Module* m) noexcept {
         if (cc.wstring().find(L'"')!=std::wstring::npos) throw std::runtime_error("invalid RUTIS_CXX");
         auto cmd=L"\""+cc.wstring()+L"\" ";
 #ifdef RUTIS_BUNDLED_FTLC
-        cmd+=L"-std=c++23 -O0 --cache=off unit.cpp -o module.bin";
+        for (auto flag : module_flags) {
+            cmd.append(flag,flag+std::strlen(flag));
+            cmd+=L' ';
+        }
+        cmd+=L"unit.cpp -o module.bin";
 #else
         if (cc.filename()=="cl.exe" || cc.filename()=="cl" || cc.filename()=="clang-cl.exe")
             cmd+=L"/nologo /std:c++20 /EHsc /LD unit.cpp /Fe:module.dll";
@@ -147,7 +151,9 @@ extern "C" RUTIS_EXPORT int rutis_entry(rutis::Module* m) noexcept {
 #endif
 #else
 #ifdef RUTIS_BUNDLED_FTLC
-        std::vector<std::string> argv{cc.string(),"-std=c++23","-O0","--cache=off",file.string(),"-o",output.string()};
+        std::vector<std::string> argv{cc.string()};
+        for (auto flag : module_flags) argv.emplace_back(flag);
+        argv.insert(argv.end(),{file.string(),"-o",output.string()});
 #else
         std::vector<std::string> argv{cc.string(),"-std=c++20","-fPIC","-shared","-fvisibility=hidden",
                                       file.string(),"-o",output.string()};

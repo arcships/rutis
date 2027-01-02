@@ -22,7 +22,7 @@ Start with [project creation, dependency installation, hot reload and delivery](
 
 ### Load C++ source plugins
 
-The standard host resolves `cpp:counter`. See the [source guide](modules.en.md), [two C++ plugins and Python](examples/modules/rutis.json), [migration](examples/modules/updates/counter-v2.cpp) and [acceptance test](tests/modules.py). Only use check, dev, run or invoke with trusted code. FTLC compiles and links modules in the host process. CMake builds require a platform compiler and load temporary shared libraries. Reload replaces the module and affected consumers. Plugins migrate explicit snapshots.
+The standard host resolves `cpp:counter`. See the [source guide](modules.en.md), [two C++ plugins and Python](examples/modules/rutis.json), [migration](examples/modules/updates/counter-v2.cpp) and [acceptance test](tests/modules.py). Only use check, dev, run or invoke with trusted code. Candidate packages ship the [pinned FTLC 0.6.2 module compiler](ftlc/release.json). The host launches it to compile trusted source, then maps and runs the returned machine code in process. The Windows development build embeds FTLC 0.4.27. Reload replaces the module and affected consumers. Plugins migrate explicit snapshots.
 
 `Host::inspect()` and the stdio `inspect` request show bindings, generations, methods, module files and resource counts. Use `Host::call_async` for application calls into native, process and remote services. Drive `poll` to receive replies. Synchronous plugin calls retain their wait-cycle checks. Inject an `Executor` into Core or Host. Use a process when a blocked or faulty plugin must be stopped independently.
 
@@ -83,19 +83,21 @@ The standard Host adds project loading, sessions, builtin services and the execu
 | Switch | Default | Effect |
 |---|---|---|
 | `RUTIS_NODES` | ON | Network links and TLS require OpenSSL development files. OFF retains local processes and custom channels. |
+| `RUTIS_FTLC_DIR` | empty | Point to the output of `cpp/ftlc/build.py` to install the native compiler with Host. An empty value selects the system C++ compiler for local development. |
 | `RUTIS_SOURCE_MODULES`, `RUTIS_RUST_NATIVE` | ON | C++ source plugins and trusted Rust dynamic libraries. Disable them separately. Prelinked services remain available. |
 | `RUTIS_PYTHON`, `RUTIS_NODE`, `RUTIS_BUN`, `RUTIS_GO`, `RUTIS_SWIFT`, `RUTIS_RUST` | ON | Register individual process adapters. Install only the engines a project uses. |
 | `RUTIS_INSTALL_TOOLS` | ON | Install author tools and templates. |
 | `RUTIS_FFI` | OFF | Build the C application library and bindings. See the [binding setup](../docs/design-cpp-transition-2026-12-31.en.md). |
 | `RUTIS_EMBEDDED_PACKAGES` | OFF | Additional [CPython and libnode executable](embedded.en.md), with separate dependencies. |
 
-For a regular package use `cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release`, build and install as below. For a local subset use `ctest --test-dir target/cpp -C Release --output-on-failure --no-tests=error`. CMake discovers available test tools at configure time. Use `-DBUILD_TESTING=OFF -DRUTIS_EXAMPLES=OFF` to omit tests and examples. The full check below also needs Git history, Python 3.12+, Node 22+, npm, Go 1.24+, Bun, the OpenSSL CLI and a compiler available to source plugins. Use a fresh build directory per toolchain.
+For candidate packages use the commands below. The first compiler build requires Python 3.12+, curl and network access. Use `--offline` with a populated `target/ftlc-cache` to repeat it. The Intel Mac bootstrap uses Clang from Xcode. For a local subset use `ctest --test-dir target/cpp -C Release --output-on-failure --no-tests=error`. CMake discovers available test tools at configure time. Use `-DBUILD_TESTING=OFF -DRUTIS_EXAMPLES=OFF` to omit tests and examples. The full check below also needs Git history, Python 3.12+, Node 22+, npm, Go 1.24+, Bun, the OpenSSL CLI and curl. Use a fresh build directory per toolchain.
 
 ~~~sh
 python -m pip install "websockets>=15,<17" "psutil>=6,<8" "pyyaml>=6,<7"
 npm ci --prefix node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund
 npm ci --prefix node/rutis --ignore-scripts --no-audit --no-fund
-cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON
+python -B cpp/ftlc/build.py target/ftlc-native
+cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON -DRUTIS_FTLC_DIR=target/ftlc-native
 cmake --build target/cpp --config Release --parallel 3
 cmake --install target/cpp --config Release --prefix target/rutis-cpp
 python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-evidence
@@ -104,6 +106,8 @@ python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-eviden
 On Windows use an MSVC developer shell or an MSYS2 UCRT64 shell with its bin directory first on PATH and Ninja. Specify `OPENSSL_ROOT_DIR` for a nonstandard installation. Bundling the runtime DLLs is separate from installing development headers. The [workflow](../.github/workflows/cpp.yml) adds author-specific checks including real crates, Swift, Kotlin and both type checkers. Missing required tests leave the acceptance report incomplete.
 
 ## What developers see
+
+**Package authors** can run `target/rutis-cpp/bin/rutis-host invoke welcome.read '[]' cpp/examples/modules/rutis.json` with the Python SDK available. It prints `1`. The module backend in `inspect` is `ftlc-native`. Keep the adjacent `rutis-ftlc` executable and both FTLC notices when relocating the package. A missing compiler reports `missing bundled rutis-ftlc`. See [verification scope and reproduction](verification/README.en.md).
 
 **FTLC users** see this output from the version check above.
 

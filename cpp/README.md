@@ -22,7 +22,7 @@
 
 ### 直接加载 C++ 插件
 
-标准宿主现在识别 `cpp:counter`。见[源码插件指南](modules.md)、[两个 C++ 插件与 Python 的项目](examples/modules/rutis.json)、[状态迁移示例](examples/modules/updates/counter-v2.cpp)和[验收测试](tests/modules.py)。仅对可信代码运行 `check`、`dev`、`run` 或 `invoke`。FTLC 在宿主进程内编译并链接模块。CMake 版需要平台编译器，加载临时共享库。重新加载按模块和受影响的消费者换代。插件通过显式状态快照迁移。
+标准宿主现在识别 `cpp:counter`。见[源码插件指南](modules.md)、[两个 C++ 插件与 Python 的项目](examples/modules/rutis.json)、[状态迁移示例](examples/modules/updates/counter-v2.cpp)和[验收测试](tests/modules.py)。仅对可信代码运行 `check`、`dev`、`run` 或 `invoke`。候选发行包附带[锁定的 FTLC 0.6.2 模块编译器](ftlc/release.json)。宿主启动它编译可信源码，在进程内映射并执行返回的机器码。Windows 开发版内嵌 FTLC 0.4.27。重新加载按模块和受影响的消费者换代。插件通过显式状态快照迁移。
 
 `Host::inspect()` 和 stdio 的 `inspect` 返回依赖绑定、代次、服务方法、模块文件和资源计数。应用发起的原生、进程和远程服务调用均可使用 `Host::call_async`。通过 `poll` 收取结果。插件内部的同步调用仍走原有等待环检测。可向 Core 或 Host 注入 `Executor`。需要单独结束阻塞或故障插件时使用进程隔离。
 
@@ -83,19 +83,21 @@ cmake --install target/core --config Release --prefix target/rutis-core
 | 开关 | 默认值 | 影响 |
 |---|---|---|
 | `RUTIS_NODES` | ON | 节点链接与 TLS 需要 OpenSSL 开发包。关闭后仍可用本机进程和自建通道。 |
+| `RUTIS_FTLC_DIR` | 空 | 指向 `cpp/ftlc/build.py` 的输出目录，随 Host 安装原生编译器。留空供本地开发使用系统 C++ 编译器。 |
 | `RUTIS_SOURCE_MODULES`、`RUTIS_RUST_NATIVE` | ON | 分别启用 C++ 源码插件和受信的 Rust 动态库。关闭后仍可使用预链接服务。 |
 | `RUTIS_PYTHON`、`RUTIS_NODE`、`RUTIS_BUN`、`RUTIS_GO`、`RUTIS_SWIFT`、`RUTIS_RUST` | ON | 分别注册进程适配器。项目只需安装实际使用的语言环境。 |
 | `RUTIS_INSTALL_TOOLS` | ON | 安装开发工具与模板。 |
 | `RUTIS_FFI` | OFF | 构建应用嵌入库与绑定。见[绑定配置](../docs/design-cpp-transition-2026-12-31.md)。 |
 | `RUTIS_EMBEDDED_PACKAGES` | OFF | 增加[内嵌 CPython 和 libnode 的独立宿主](embedded.md)，依赖单独准备。 |
 
-常规包用 `cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release` 配置，随后按下方命令构建、安装。运行本机已有的测试可用 `ctest --test-dir target/cpp -C Release --output-on-failure --no-tests=error`。CMake 在配置时识别测试工具。只构建交付物可加 `-DBUILD_TESTING=OFF -DRUTIS_EXAMPLES=OFF`。完整验收还需要 Git 历史、Python 3.12 及以上、Node 22 及以上、npm、Go 1.24 及以上、Bun、OpenSSL 命令行和能编译源码插件的编译器。不同工具链使用独立的构建目录。
+按下方命令构建并安装候选发行包。首次构建编译器需要 Python 3.12 及以上、curl 和网络。填充 `target/ftlc-cache` 后可加 `--offline` 离线重建。Intel Mac 用 Xcode 的 Clang 引导构建。运行本机已有的测试可用 `ctest --test-dir target/cpp -C Release --output-on-failure --no-tests=error`。CMake 在配置时识别测试工具。只构建交付物可加 `-DBUILD_TESTING=OFF -DRUTIS_EXAMPLES=OFF`。完整验收还需要 Git 历史、Python 3.12 及以上、Node 22 及以上、npm、Go 1.24 及以上、Bun、OpenSSL 命令行和 curl。不同工具链使用独立的构建目录。
 
 ~~~sh
 python -m pip install "websockets>=15,<17" "psutil>=6,<8" "pyyaml>=6,<7"
 npm ci --prefix node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund
 npm ci --prefix node/rutis --ignore-scripts --no-audit --no-fund
-cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON
+python -B cpp/ftlc/build.py target/ftlc-native
+cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON -DRUTIS_FTLC_DIR=target/ftlc-native
 cmake --build target/cpp --config Release --parallel 3
 cmake --install target/cpp --config Release --prefix target/rutis-cpp
 python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-evidence
@@ -104,6 +106,8 @@ python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-eviden
 Windows 可用 MSVC 开发者终端，或把 MSYS2 UCRT64 的 bin 目录放到 PATH 最前并用 Ninja。自定义 OpenSSL 路径用 `OPENSSL_ROOT_DIR`。交付运行时 DLL 与安装开发头文件是两个步骤。[持续集成流程](../.github/workflows/cpp.yml)另测真实 Rust crates、Swift、Kotlin 和两种类型检查器。缺少必测项目时，验收报告保留未完成状态。
 
 ## 开发者看到什么
+
+**发行包维护者**在 Python SDK 可用时执行 `target/rutis-cpp/bin/rutis-host invoke welcome.read '[]' cpp/examples/modules/rutis.json` 会得到 `1`。在 `inspect` 中模块后端为 `ftlc-native`。移动发行包时保留同目录的 `rutis-ftlc` 程序和随包的两份 FTLC 许可。编译器缺失时会报告 `missing bundled rutis-ftlc`。见[验证范围与复现步骤](verification/README.md)。
 
 **FTLC 使用者**运行上述版本检查后会看到
 

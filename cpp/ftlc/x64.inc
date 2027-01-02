@@ -68,5 +68,5 @@
         img.a.byte(0);
     }
 
-    write_output_file(path, {StringView(reinterpret_cast<const char*>(img.a.code.data()), img.a.code.size())}, false);
+    write_output_file(path, {StringView("RUTIS-X1",8), StringView(reinterpret_cast<const char*>(img.a.code.data()), img.a.code.size())}, false);
     return;

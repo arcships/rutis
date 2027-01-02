@@ -102,6 +102,18 @@ def live(root):
         src = "counter/plugin.cpp"
         first = (root/src).read_text()
         assert edit(src, first+"\nint broken = ;", "compile-error")==g2
+        if info["modules"]["counter"]["backend"]=="ftlc-native":
+            diagnostics = {
+                "return-local-addr": "int* bad() { int n=3; return &n; }",
+                "dangling": 'void bad(){std::string_view v=std::string("gone");}',
+                "use-after-move": 'void bad(){std::string a="x"; auto b=std::move(a); auto c=a;}',
+                "resource-copy": "struct A{int* x; ~A(){delete x;}}; void bad(A a){ A b=a; }",
+                "iterator-invalidation": "void bad(std::vector<int>& v){for(int n:v) v.push_back(n);}",
+            }
+            for kind,code in diagnostics.items():
+                assert edit(src,first+"\n"+code+"\n","compile-error")==g2,kind
+                assert call("counter.value")==3
+            print("PASS FTLC lifetime diagnostics and rejected edits",flush=True)
         assert call("welcome.read")==5 and call("audit.count")==3
         second = (root/"updates/counter-v2.cpp").read_text()
         reject = second.replace("ctx.save(record);", 'ctx.save(record); ctx.fail("migration rejected");')
@@ -161,6 +173,50 @@ def live(root):
         assert local("bob")==8
         call("rutis/loader.close_instance","bob")
         print("PASS independent native instance state and scoped services",flush=True)
+        handles = """#include <rutis/module.hpp>
+void plugin(rutis::Module& ctx) {
+    if (ctx.defining()) {
+        ctx.provide("audit","keep");
+        ctx.provide("audit","reuse");
+        ctx.provide("audit","negative");
+        ctx.provide("audit","unused");
+        ctx.provide("audit","many");
+        return;
+    }
+    if (ctx.method("keep")) {
+        auto v=ctx.integer(17);
+        ctx.save(ctx.integer(v.slot));
+        ctx.reply(v);
+    }
+    if (ctx.method("reuse")) {
+        ctx.integer(23);
+        auto old=ctx.number(ctx.state());
+        ctx.save(ctx.integer(0));
+        ctx.reply(rutis::Module::Value{old});
+    }
+    if (ctx.method("negative")) ctx.reply(rutis::Module::Value{-9223372036854775807LL-1});
+    if (ctx.method("unused")) ctx.reply(rutis::Module::Value{ctx.integer(9).slot+1});
+    if (ctx.method("many")) {
+        auto first=ctx.integer(11);
+        for (int i=0;i<600;++i) ctx.integer(i);
+        auto last=ctx.integer(31);
+        ctx.reply(ctx.integer(ctx.number(first)+ctx.number(last)));
+    }
+}
+"""
+        edit(audit,handles)
+        assert call("audit.keep")==17
+        def rejected(method):
+            p.stdin.write(json.dumps(dict(op="call",target="audit."+method,args=[]))+"\n")
+            p.stdin.flush()
+            error=json.loads(read()[7:])
+            assert not error["ok"] and "invalid or stale module value" in error["error"],error
+        rejected("reuse")
+        edit(audit,handles+"\n// replace executable image\n")
+        for method in ("reuse","negative","unused"):
+            rejected(method)
+        assert call("audit.many")==42
+        print("PASS call-scoped handles, reload, invalid signed values and multiple pages",flush=True)
         request("shutdown")
         assert p.wait(timeout=15)==0
     finally:

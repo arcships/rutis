@@ -49,6 +49,14 @@ def run(stage, artifacts, wheels, work, profile=None):
         assert "secrets.txt" in str(exc)
     else:
         raise AssertionError("unrecognized files shipped")
+    (wrong/"secrets.txt").unlink()
+    (wrong/"bin"/pkg.WORKER).unlink()
+    try:
+        pkg.package(wrong,work/"missing",profile)
+    except ValueError as exc:
+        assert "requires the bundled rutis-ftlc" in str(exc)
+    else:
+        raise AssertionError("packaged a host without its compiler")
     app = work/"project"
     app.mkdir()
     (app/"plugin.py").write_text(PLUGIN)

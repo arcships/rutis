@@ -167,6 +167,12 @@ def workflow(base):
     with ZipFile(archive) as z:
         assert not any(k.endswith((".env",".key",".pyc")) or "tests/" in k for k in z.namelist())
         z.extractall(deployed)
+        if os.name!="nt":
+            for tool in ("bin/rutis-host","bin/rutis-ftlc"):
+                if tool in z.namelist():
+                    mode=z.getinfo(tool).external_attr>>16
+                    assert mode & 0o111,tool
+                    (deployed/tool).chmod(mode & 0o777)
     if len(sys.argv)>3:
         out=Path(sys.argv[3])
         out.mkdir(parents=True,exist_ok=True)
@@ -191,7 +197,6 @@ def workflow(base):
     if os.name=="nt":
         cmd=["powershell","-NoProfile","-ExecutionPolicy","Bypass","-File",deployed/"run.ps1"]
     else:
-        (deployed/"bin/rutis-host").chmod(0o755)
         cmd=["sh",deployed/"run"]
     env={k:v for k,v in ENV.items() if not k.startswith("RUTIS_")}
     p=subprocess.run([*cmd,"invoke","welcome.read","[]"],cwd=base,env=env,capture_output=True,text=True,timeout=65)

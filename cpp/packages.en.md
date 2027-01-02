@@ -38,7 +38,7 @@ Expand-Archive shop/dist/shop-1.0.0.zip -DestinationPath deployed
 .\deployed\run.ps1 invoke welcome.read '[]'
 ```
 
-The first call in a fresh process returns `2`. Use `.\deployed\run.ps1` to keep it running. The archive includes sources, configuration, host, installed packages and the Rutis Python SDK when needed. Tests run on an extracted copy before replacing the output. Python plugins require Python 3.12+ on the target. FTLC includes the compiler. CMake builds require a C++20 toolchain and applicable system libraries on the target. Only run trusted projects. Keep secrets out of configuration as it ships with the application.
+The first call in a fresh process returns `2`. Use `.\deployed\run.ps1` to keep it running. The archive includes sources, configuration, host, installed packages and the Rutis Python SDK when needed. Tests run on an extracted copy before replacing the output. Python plugins require Python 3.12+ on the target. Bundles built with `ftlc-native` include `bin/rutis-ftlc` and its license notices. Preserve executable permissions when extracting on Unix. The `ftlc-memory` SDK embeds its compiler. Only `platform-cxx` needs a target C++20 toolchain and applicable system libraries. Only run trusted projects. Keep secrets out of configuration as it ships with the application.
 
 ## SDK
 

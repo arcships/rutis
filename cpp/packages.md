@@ -38,7 +38,7 @@ Expand-Archive shop/dist/shop-1.0.0.zip -DestinationPath deployed
 .\deployed\run.ps1 invoke welcome.read '[]'
 ```
 
-新进程首次返回 `2`。直接运行 `.\deployed\run.ps1` 启动常驻服务。发布包包含源码、配置、宿主、已安装依赖和所需的 Rutis Python SDK。测试先在解压副本上运行，失败不会替换已有压缩包。Python 插件需要目标机有 Python 3.12+。FTLC 版内嵌编译器，CMake 版还需目标机的 C++20 工具链和相应系统动态库。只在可信项目上运行。配置会原样包含在部署内容中，请勿把密钥写入项目文件。
+新进程首次返回 `2`。直接运行 `.\deployed\run.ps1` 启动常驻服务。发布包包含源码、配置、宿主、已安装依赖和所需的 Rutis Python SDK。测试先在解压副本上运行，失败不会替换已有压缩包。Python 插件需要目标机有 Python 3.12+。`ftlc-native` 生成的包包含 `bin/rutis-ftlc` 和许可文件，Unix 下解压时要保留执行权限。`ftlc-memory` SDK 内嵌编译器。仅 `platform-cxx` 需要目标机的 C++20 工具链和相应系统动态库。只在可信项目上运行。配置会原样包含在部署内容中，请勿把密钥写入项目文件。
 
 ## SDK
 

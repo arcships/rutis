@@ -339,6 +339,12 @@ def deploy(work,app,user,out,image=PROGRAM):
         assert any(n.endswith("/textkit/bin/"+image) for n in z.namelist())
         assert not any(n.endswith((".rs","Cargo.toml","Cargo.lock","rustc.exe","cargo.exe")) for n in z.namelist())
         z.extractall(destination)
+        if os.name!="nt":
+            for tool in ("bin/rutis-host","bin/rutis-ftlc"):
+                if tool in z.namelist():
+                    mode=z.getinfo(tool).external_attr>>16
+                    assert mode & 0o111,tool
+                    (destination/tool).chmod(mode & 0o777)
     if out:
         out.mkdir(parents=True,exist_ok=True)
         for f in (archive,archive.with_suffix(".zip.sha256")):
@@ -363,7 +369,6 @@ def deploy(work,app,user,out,image=PROGRAM):
     if os.name=="nt":
         cmd=["powershell","-NoProfile","-ExecutionPolicy","Bypass","-File",destination/"run.ps1"]
     else:
-        (destination/"bin/rutis-host").chmod(0o755)
         for image in (destination/"app").rglob("bin/plugin"):
             image.chmod(0o755)
         cmd=["sh",destination/"run"]
