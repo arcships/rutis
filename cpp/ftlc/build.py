@@ -110,6 +110,17 @@ def build(out,cache,offline,arch):
         run(compile("src/tools/mkimage.cpp","mkimage",*flags),"build/libimage.bin","build/libimage_embed.cpp")
         worker=compile("src/unity.cpp","rutis-ftlc",*flags,*([] if intel else ["-static"]))
         run(worker,"--version")
+        # Check the export ABI and format before installing the compiler,
+        # also when --arch emits code for a different CPU.
+        probe = gen/"probe.cpp"
+        probe.write_text('extern "C" __attribute__((export_name("rutis_entry"))) '
+                         'long long probe(int a,int b,int c,int d) { return a+b+c+d; }\n',encoding="ascii")
+        image = gen/"probe.bin"
+        run(worker,"-std=c++23","-O0","--cache=off",probe,"-o",image)
+        marker = b"RUTIS-X1" if arch=="x64" else b"RUTIS-A1"
+        data=image.read_bytes()
+        if not data.startswith(marker) or len(data)<=len(marker):
+            raise SystemExit("Invalid native FTLC module format")
         shutil.copyfile(root/"LICENSE",out/"FTLC-LICENSE")
         shutil.copyfile(license_file,out/"FTLC-APACHE-2.0.txt")
         worker.replace(out/worker.name)

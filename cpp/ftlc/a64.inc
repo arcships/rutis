@@ -4,8 +4,9 @@
     Function* root=m.host_exports[0].first;
     if (root->params.size()!=4 || root->ret_ty!=Ty::I64)
         fatal("rutis: unexpected entry signature");
+    // FTLC ir/host_names.cpp widens i32 parameters in the A64 export wrapper.
     for (Ty t : root->params)
-        if (t!=Ty::I32) fatal("rutis: unexpected entry parameter");
+        if (t!=Ty::I64) fatal("rutis: unexpected entry parameter");
     A64Asm image;
     Vec<Function*> work{root};
     Vec<CallFix> calls;

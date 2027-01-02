@@ -47,7 +47,11 @@ static fs::path ftlc_path() {
 #endif
 struct NativeImage {
     using Word=Module::Word;
+#if defined(__aarch64__) || defined(_M_ARM64)
+    using Entry=Word(*)(Word,Word,Word,Word);
+#else
     using Entry=Word(RUTIS_IMAGE_ABI *)(int,int,int,int);
+#endif
     struct Bridge {
         Module* frame;
         Word(RUTIS_IMAGE_ABI *callback)(Module*,int,const char*,const char*,Word,Word);
