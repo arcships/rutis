@@ -3,9 +3,9 @@ import argparse
 import json
 import shutil
 if __package__:
-    from .protocols import outcome, require, JAR_SHA
+    from .protocols import outcome, require, input_digest, JAR_SHA
 else:
-    from protocols import outcome, require, JAR_SHA
+    from protocols import outcome, require, input_digest, JAR_SHA
 from hashlib import sha256
 from pathlib import Path
 import subprocess
@@ -24,10 +24,7 @@ MODELS={
 }
 
 def native_digest():
-    h=sha256()
-    for path in sorted(p for p in HERE.iterdir() if p.suffix in (".lean",".tla",".cfg",".py")):
-        h.update(path.name.encode()+b"\0"+path.read_bytes().replace(b"\r\n",b"\n")+b"\0")
-    return h.hexdigest()
+    return input_digest(p for p in HERE.iterdir() if p.suffix in (".lean",".tla",".cfg",".py"))
 
 
 def check(lean, jar, report=None):

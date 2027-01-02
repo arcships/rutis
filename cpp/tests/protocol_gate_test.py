@@ -1,4 +1,5 @@
 """Check that missing models, traces and C++ receipts fail the release review."""
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -9,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import acceptance
 from verification import gate
-from verification.protocols import outcome
+from verification.protocols import input_digest, outcome
 
 
 class ProtocolTests(unittest.TestCase):
@@ -27,6 +28,19 @@ class ProtocolTests(unittest.TestCase):
                 table.write_text("\n".join(change), encoding="utf8")
                 with self.assertRaises(ValueError):
                     gate.bindings(table)
+
+    def test_portable_inputs(self):
+        with TemporaryDirectory() as tmp:
+            module = Path(tmp)/"Z.tla"
+            cfg = Path(tmp)/"a.cfg"
+            module.write_bytes(b"model\r\n")
+            cfg.write_bytes(b"input\n")
+            expected = sha256(b"Z.tla\0model\n\0a.cfg\0input\n\0").hexdigest()
+            self.assertEqual(input_digest([cfg, module]), expected)
+            module.write_bytes(b"model\n")
+            self.assertEqual(input_digest([module, cfg]), expected)
+            cfg.write_bytes(b"changed\n")
+            self.assertNotEqual(input_digest([module, cfg]), expected)
 
     def test_tool_failures(self):
         ok = "Model checking completed. No error has been found"

@@ -48,12 +48,18 @@ def matrix(group):
     require(cases and files==cases.keys(),f"{group} cfg/oracle mismatch {files ^ cases.keys()}")
     return cases
 
-def digest(group):
+def input_digest(paths):
+    # WindowsPath compares case-insensitively. Compare exact names so that
+    # verification on Windows can consume receipts emitted by Linux (and vice versa).
     h=sha256()
-    for path in sorted((SPECS/group).iterdir()):
-        if path.suffix in (".cfg",".tla") or path.name=="expected.txt":
-            h.update(path.name.encode()+b"\0"+path.read_bytes().replace(b"\r\n",b"\n")+b"\0")
+    for path in sorted(paths, key=lambda p: p.name):
+        h.update(path.name.encode()+b"\0"+path.read_bytes().replace(b"\r\n",b"\n")+b"\0")
     return h.hexdigest()
+
+
+def digest(group):
+    return input_digest(path for path in (SPECS/group).iterdir()
+                        if path.suffix in (".cfg",".tla") or path.name=="expected.txt")
 
 def outcome(log,code):
     if any(s in log for s in ("Exception in thread", "An exception occurred", "Java Runtime Error", "OutOfMemoryError")):
