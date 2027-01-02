@@ -10,7 +10,7 @@ import Foundation
 /// definition this runtime handed over comes back to be described
 /// (`plugins.read`) and loaded as a row's entry
 /// (docs/design-plugin-values-2026-10-25.md §5).
-let runtimeFeatures = ["rows.v2", "hosts", "leaf", "scopes", "rows.announce", "plugin-values"]
+let runtimeFeatures = ["rows.v2", "hosts", "leaf", "scopes", "rows.announce", "plugin-values", "rows.default-scope"]
 
 /// The Swift compiler this SDK was built with (the mount's `engine`).
 let swiftVersion: String = {
@@ -197,7 +197,7 @@ final class Row: @unchecked Sendable {
     /// The id this row uses for the service `name`: its own `isolate`
     /// gives the label (§6.2, caller's row).
     func id(_ name: String) -> String {
-        (try? scopedID(name, isolate[name])) ?? name
+        (try? scopedID(name, isolate[name] ?? isolate[""])) ?? name
     }
 
     var isCancelled: Bool { lock.withLock { cancelled } }

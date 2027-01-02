@@ -1,4 +1,4 @@
-//go:build cgo && (darwin || linux)
+//go:build cgo && (darwin || linux || (windows && rutis_cpp))
 
 #include <stddef.h>
 #include <stdint.h>

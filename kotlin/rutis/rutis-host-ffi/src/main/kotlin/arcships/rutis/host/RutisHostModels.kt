@@ -71,6 +71,10 @@ interface RutisBackend {
     fun fastBailInto(host: Long, event: String, payload: ByteArray, outBuf: ByteArray): FastBailResult
     fun fastEmit(host: Long, event: String, payload: ByteArray)
     fun fastServiceRegister(host: Long, service: String, handler: (method: String, payload: ByteArray) -> ByteArray)
+    fun fastServiceRegisterMethods(host: Long, service: String, methods: List<String>, handler: (String, ByteArray) -> ByteArray) {
+        require(methods.isEmpty()) { "this binding cannot publish explicit service methods" }
+        fastServiceRegister(host, service, handler)
+    }
     fun fastServiceUnregister(host: Long, service: String)
     fun fastServiceCallInto(
         host: Long,

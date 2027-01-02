@@ -4,6 +4,7 @@
 // written in pieces; without it, the output is as written.
 // guarantee: host/blocking-hint — a row's method holding the runtime's
 // thread is said once on stderr, and not under a debugger (RUTIS_DEBUG=1).
+import { fileURLToPath } from 'node:url'
 import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,7 +12,7 @@ import { join } from 'node:path'
 import { within } from './support.ts'
 import { blockingText } from '../src/output.mjs'
 
-const DRIVER = new URL('./fixtures/output-driver.ts', import.meta.url).pathname
+const DRIVER = fileURLToPath(new URL('./fixtures/output-driver.ts', import.meta.url))
 const TALK = `
 export function apply(ctx, config) {
   console.log('applied ' + config.label)

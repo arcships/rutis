@@ -3,13 +3,23 @@
 
 #define NAPI_VERSION 8
 #include <node_api.h>
+#ifdef _WIN32
+#include <windows.h>
+typedef DWORD rutis_thread_id;
+#define rutis_current_thread() GetCurrentThreadId()
+#define rutis_same_thread(a, b) ((a) == (b))
+#else
 #include <pthread.h>
+typedef pthread_t rutis_thread_id;
+#define rutis_current_thread() pthread_self()
+#define rutis_same_thread(a, b) pthread_equal(a, b)
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
 #include "rutis_ffi.h"
 
-extern pthread_t g_js_thread;
+extern rutis_thread_id g_js_thread;
 
 napi_value rutis_napi_throw_error(napi_env env, RutisError *err, int has_needed, size_t needed);
 int rutis_napi_get_u64(napi_env env, napi_value val, uint64_t *out);

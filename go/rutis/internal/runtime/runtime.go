@@ -25,7 +25,7 @@ import (
 // definition this runtime handed over comes back to be described
 // (`plugins.read`) and loaded as a row's entry
 // (docs/design-plugin-values-2026-10-25.md §5).
-var features = []string{"rows.v2", "hosts", "leaf", "scopes", "rows.announce", "plugin-values"}
+var features = []string{"rows.v2", "hosts", "leaf", "scopes", "rows.announce", "plugin-values", "rows.default-scope"}
 
 // RemoteError is an error thrown in another process.
 type RemoteError = peer.RemoteError
@@ -155,6 +155,9 @@ func (r *row) plugin() string {
 
 func (r *row) id(name string) string {
 	label, scoped := r.isolate[name]
+	if !scoped {
+		label, scoped = r.isolate[""]
+	}
 	id, err := scopedID(name, label, scoped)
 	if err != nil {
 		return name

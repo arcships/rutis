@@ -1,4 +1,6 @@
 /target
+/cpp/**/__pycache__/
+/cpp/rust-sdk/target/
 /.rutis
 /host/
 node_modules/

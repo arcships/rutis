@@ -156,6 +156,34 @@ impl Plugin for Slow {
     }
 }
 
+// Diagnostics keep the compiler's native path. Normalize separators only
+// for comparison, and match the file, line and column as distinct fields.
+fn cleanup_location(doing: &str, file: &str, line: u32) -> bool {
+    let Some(at) = doing.strip_prefix("still running the cleanup registered at ") else {
+        return false;
+    };
+    let Some((at, column)) = at.rsplit_once(':') else {
+        return false;
+    };
+    let path = at.replace('\\', "/");
+    let suffix = format!("tests/core/{file}:{line}");
+    (path == suffix || path.ends_with(&format!("/{suffix}"))) && column.parse::<u32>().is_ok()
+}
+
+#[test]
+fn cleanup_location_matches_both_platforms_and_rejects_wrong_sites() {
+    for path in [
+        r"crates\rutis\tests\core\embedding_output.rs:151:13",
+        "crates/rutis/tests/core/embedding_output.rs:151:13",
+    ] {
+        let doing = format!("still running the cleanup registered at {path}");
+        assert!(cleanup_location(&doing, "embedding_output.rs", 151));
+        assert!(!cleanup_location(&doing, "embedding_output.rs", 15));
+        assert!(!cleanup_location(&doing, "other.rs", 151));
+        assert!(!cleanup_location(path, "embedding_output.rs", 151));
+    }
+}
+
 /// The time limit is the host's: `shutdown_with_timeout` running out names
 /// the plugin and where its stuck cleanup was registered, not the root;
 /// the shutdown goes on and finishes once the cleanup does.
@@ -179,14 +207,10 @@ async fn a_shutdown_that_runs_out_of_time_names_the_stuck_cleanup() {
         panic!("{error}");
     };
     let line = *registered_at.lock().unwrap();
-    let at = format!("tests/core/embedding_output.rs:{line}:");
     assert_eq!(stuck.len(), 1, "{stuck:?}");
     assert_eq!(stuck[0].plugin, "slow");
     assert!(
-        stuck[0]
-            .doing
-            .starts_with("still running the cleanup registered at ")
-            && stuck[0].doing.contains(&at),
+        cleanup_location(&stuck[0].doing, "embedding_output.rs", line),
         "{stuck:?}"
     );
     let text = error.to_string();

@@ -253,11 +253,25 @@ extension RutisHost {
     }
 
     public func registerService(name: String, handler: @escaping FastServiceHandler) throws -> FastServiceToken {
+        try registerService(name: name, methods: [], handler: handler)
+    }
+
+    @discardableResult
+    public func registerService(name: String, methods: [String], handler: @escaping FastServiceHandler) throws -> FastServiceToken {
+        let names = String(decoding: try JSONEncoder().encode(methods), as: UTF8.self)
         let box = ServiceCallbackBox(allocBytes: library.fnBytesAlloc, handler: handler)
         let token = FastCallbackTable.shared.insertService(box)
         var errPtr: OpaquePointer? = nil
         let rc: Int32 = name.withCString { cName in
-            library.fnFastServiceRegister(
+            if !methods.isEmpty {
+                return names.withCString { methodsJSON in
+                    library.fnFastServiceRegisterMethods(
+                        rawHandle, cName, methodsJSON, swiftFastServiceTrampoline,
+                        UnsafeMutableRawPointer(bitPattern: token), &errPtr
+                    )
+                }
+            }
+            return library.fnFastServiceRegister(
                 rawHandle,
                 cName,
                 swiftFastServiceTrampoline,

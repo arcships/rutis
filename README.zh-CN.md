@@ -31,6 +31,8 @@ Rust 内核 · TypeScript、Python、Go 与 Swift 插件 · 跨进程，跨机�
 
 这套生命周期模型来自 [Cordis](https://github.com/shigma/cordis)。rutis 在一个小的 Rust 内核里把它实现一份，再带到其他语言、其他进程和其他机器上。
 
+仓库提供[实验性的 C++20 宿主](cpp/README.md)，供从源码构建和评估。它有独立的构建流程与兼容性说明。正式发布的包仍使用 Rust 内核。
+
 ## 迭代的循环
 
 | | rutis 提供什么 |

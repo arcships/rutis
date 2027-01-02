@@ -31,6 +31,8 @@ Doing that over and over is only safe on a runtime that guarantees a few things:
 
 The lifecycle model comes from [Cordis](https://github.com/shigma/cordis). rutis implements it once, in a small Rust core, and carries it to other languages, other processes and other machines.
 
+An [experimental C++20 host](cpp/README.en.md) is available from source for evaluation. It has a separate build and compatibility matrix. Published packages continue to use the Rust core.
+
 ## The loop
 
 | | What rutis gives you |

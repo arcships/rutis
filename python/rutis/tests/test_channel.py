@@ -17,7 +17,7 @@ class Writer(threading.Thread):
     far end going away (on a send or on the shutdown) ends the writer. Any
     other failure, or that one without `cut`, fails the test that joins it."""
 
-    GONE = {errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN, errno.ESHUTDOWN}
+    GONE = {errno.EPIPE, errno.ECONNRESET, errno.ECONNABORTED, errno.ENOTCONN, errno.ESHUTDOWN}
 
     def __init__(self, sock: socket.socket, chunks, cut: bool = False):
         super().__init__(daemon=True)
@@ -49,6 +49,34 @@ class LineLimitTests(unittest.TestCase):
         self.addCleanup(ours.close)
         self.addCleanup(theirs.close)
         return SocketChannel(ours, max_message), theirs
+
+    def test_close_interrupts_a_read_while_the_peer_stays_open(self):
+        reading = threading.Event()
+
+        class Reader(socket.socket):
+            def recv_into(self, *args, **kwargs):
+                reading.set()
+                return super().recv_into(*args, **kwargs)
+
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+        reader = Reader(ours.family, ours.type, ours.proto, fileno=ours.detach())
+        channel = SocketChannel(reader)
+        result = []
+        task = threading.Thread(target=lambda: result.append(channel.recv()), daemon=True)
+        task.start()
+        self.assertTrue(reading.wait(PATIENCE))
+        closer = threading.Thread(target=channel.close, args=("stopped",), daemon=True)
+        closer.start()
+        closer.join(PATIENCE)
+        self.assertFalse(closer.is_alive(), "close waited for the far end")
+        task.join(PATIENCE)
+        self.assertFalse(task.is_alive())
+        self.assertEqual(result, [None])
+        self.assertEqual(reader.fileno(), -1)
+        channel.close("second reason")
+        with self.assertRaisesRegex(ConnectionError, "the channel is closed: stopped"):
+            channel.send(b"after")
 
     def test_the_default_limit_is_the_websocket_one(self):
         if importlib.util.find_spec("websockets") is None:

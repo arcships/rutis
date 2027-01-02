@@ -1,0 +1,312 @@
+{
+  "build": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "psutil": "7.2.2",
+    "jobs": 4,
+    "commit": "8758352bf106cae16ec5f3e5bb69c0c03567bc7f",
+    "rust": {
+      "clean": {
+        "ms": 64094.0,
+        "peak_tree_rss_mib": 2752.7,
+        "samples": 2384
+      },
+      "edit": {
+        "ms": 7832.9,
+        "peak_tree_rss_mib": 2727.9,
+        "samples": 288
+      },
+      "bytes": 28267008
+    },
+    "cmake": {
+      "configure": {
+        "ms": 1291.6,
+        "peak_tree_rss_mib": 63.3,
+        "samples": 50
+      },
+      "clean": {
+        "ms": 14297.6,
+        "peak_tree_rss_mib": 1653.8,
+        "samples": 509
+      },
+      "edit": {
+        "ms": 5687.8,
+        "peak_tree_rss_mib": 490.7,
+        "samples": 221
+      },
+      "bytes": 48727584
+    },
+    "ftlc": {
+      "clean": {
+        "ms": 6669.4,
+        "peak_tree_rss_mib": 1721.1,
+        "samples": 251
+      },
+      "edit": {
+        "ms": 2800.9,
+        "peak_tree_rss_mib": 1686.5,
+        "samples": 103
+      },
+      "bytes": 42152960
+    }
+  },
+  "hosts": {
+    "rust": [
+      {
+        "trace": [
+          "read=1 audit=1",
+          "invalid rows rejected, pending=42 read=2 audit=2",
+          "seed=2 read=3 audit=3",
+          "restart seed=2 read=3 audit=1"
+        ],
+        "start_and_read": {
+          "ms": 2414.5,
+          "peak_tree_rss_mib": 75.8,
+          "processes": 2,
+          "tree_rss_mib": 75.8
+        },
+        "rejection": "[2001 config_invalid] <project>\\rutis.json: invalid type: string \"bad rows\", expected a sequence at line 1 column 137",
+        "edit_and_read": {
+          "ms": 30.2,
+          "peak_tree_rss_mib": 76.6,
+          "processes": 2,
+          "tree_rss_mib": 76.5
+        },
+        "restart": {
+          "ms": 344.1,
+          "peak_tree_rss_mib": 77.0,
+          "processes": 2,
+          "tree_rss_mib": 77.0
+        },
+        "duplicate": "accepted"
+      },
+      {
+        "trace": [
+          "read=1 audit=1",
+          "invalid rows rejected, pending=42 read=2 audit=2",
+          "seed=2 read=3 audit=3",
+          "restart seed=2 read=3 audit=1"
+        ],
+        "start_and_read": {
+          "ms": 464.5,
+          "peak_tree_rss_mib": 75.9,
+          "processes": 2,
+          "tree_rss_mib": 75.9
+        },
+        "rejection": "[2001 config_invalid] <project>\\rutis.json: invalid type: string \"bad rows\", expected a sequence at line 1 column 137",
+        "edit_and_read": {
+          "ms": 29.1,
+          "peak_tree_rss_mib": 76.6,
+          "processes": 2,
+          "tree_rss_mib": 76.5
+        },
+        "restart": {
+          "ms": 343.0,
+          "peak_tree_rss_mib": 77.0,
+          "processes": 2,
+          "tree_rss_mib": 77.0
+        },
+        "duplicate": "accepted"
+      },
+      {
+        "trace": [
+          "read=1 audit=1",
+          "invalid rows rejected, pending=42 read=2 audit=2",
+          "seed=2 read=3 audit=3",
+          "restart seed=2 read=3 audit=1"
+        ],
+        "start_and_read": {
+          "ms": 443.5,
+          "peak_tree_rss_mib": 76.0,
+          "processes": 2,
+          "tree_rss_mib": 76.0
+        },
+        "rejection": "[2001 config_invalid] <project>\\rutis.json: invalid type: string \"bad rows\", expected a sequence at line 1 column 137",
+        "edit_and_read": {
+          "ms": 30.4,
+          "peak_tree_rss_mib": 76.8,
+          "processes": 2,
+          "tree_rss_mib": 76.8
+        },
+        "restart": {
+          "ms": 342.8,
+          "peak_tree_rss_mib": 78.8,
+          "processes": 2,
+          "tree_rss_mib": 77.1
+        },
+        "duplicate": "accepted"
+      }
+    ],
+    "cmake": [
+      {
+        "trace": [
+          "read=1 audit=1",
+          "invalid rows rejected, pending=42 read=2 audit=2",
+          "seed=2 read=3 audit=3",
+          "restart seed=2 read=3 audit=1"
+        ],
+        "start_and_read": {
+          "ms": 2281.5,
+          "peak_tree_rss_mib": 64.4,
+          "processes": 3,
+          "tree_rss_mib": 64.4
+        },
+        "rejection": "rows must be an array",
+        "edit_and_read": {
+          "ms": 248.7,
+          "peak_tree_rss_mib": 93.6,
+          "processes": 4,
+          "tree_rss_mib": 93.6
+        },
+        "restart": {
+          "ms": 254.5,
+          "peak_tree_rss_mib": 66.1,
+          "processes": 3,
+          "tree_rss_mib": 64.2
+        },
+        "duplicate": "duplicate row: counter"
+      },
+      {
+        "trace": [
+          "read=1 audit=1",
+          "invalid rows rejected, pending=42 read=2 audit=2",
+          "seed=2 read=3 audit=3",
+          "restart seed=2 read=3 audit=1"
+        ],
+        "start_and_read": {
+          "ms": 248.5,
+          "peak_tree_rss_mib": 63.9,
+          "processes": 3,
+          "tree_rss_mib": 63.8
+        },
+        "rejection": "rows must be an array",
+        "edit_and_read": {
+          "ms": 252.9,
+          "peak_tree_rss_mib": 92.6,
+          "processes": 4,
+          "tree_rss_mib": 92.6
+        },
+        "restart": {
+          "ms": 255.5,
+          "peak_tree_rss_mib": 63.7,
+          "processes": 3,
+          "tree_rss_mib": 63.6
+        },
+        "duplicate": "duplicate row: counter"
+      },
+      {
+        "trace": [
+          "read=1 audit=1",
+          "invalid rows rejected, pending=42 read=2 audit=2",
+          "seed=2 read=3 audit=3",
+          "restart seed=2 read=3 audit=1"
+        ],
+        "start_and_read": {
+          "ms": 253.9,
+          "peak_tree_rss_mib": 64.1,
+          "processes": 3,
+          "tree_rss_mib": 64.1
+        },
+        "rejection": "rows must be an array",
+        "edit_and_read": {
+          "ms": 251.7,
+          "peak_tree_rss_mib": 93.0,
+          "processes": 4,
+          "tree_rss_mib": 92.9
+        },
+        "restart": {
+          "ms": 255.4,
+          "peak_tree_rss_mib": 64.5,
+          "processes": 3,
+          "tree_rss_mib": 64.2
+        },
+        "duplicate": "duplicate row: counter"
+      }
+    ],
+    "ftlc": [
+      {
+        "trace": [
+          "read=1 audit=1",
+          "invalid rows rejected, pending=42 read=2 audit=2",
+          "seed=2 read=3 audit=3",
+          "restart seed=2 read=3 audit=1"
+        ],
+        "start_and_read": {
+          "ms": 1953.4,
+          "peak_tree_rss_mib": 63.3,
+          "processes": 3,
+          "tree_rss_mib": 62.1
+        },
+        "rejection": "rows must be an array",
+        "edit_and_read": {
+          "ms": 254.0,
+          "peak_tree_rss_mib": 90.9,
+          "processes": 4,
+          "tree_rss_mib": 90.9
+        },
+        "restart": {
+          "ms": 258.6,
+          "peak_tree_rss_mib": 61.6,
+          "processes": 3,
+          "tree_rss_mib": 61.6
+        },
+        "duplicate": "duplicate row: counter"
+      },
+      {
+        "trace": [
+          "read=1 audit=1",
+          "invalid rows rejected, pending=42 read=2 audit=2",
+          "seed=2 read=3 audit=3",
+          "restart seed=2 read=3 audit=1"
+        ],
+        "start_and_read": {
+          "ms": 282.2,
+          "peak_tree_rss_mib": 61.9,
+          "processes": 3,
+          "tree_rss_mib": 61.9
+        },
+        "rejection": "rows must be an array",
+        "edit_and_read": {
+          "ms": 249.1,
+          "peak_tree_rss_mib": 90.7,
+          "processes": 4,
+          "tree_rss_mib": 90.7
+        },
+        "restart": {
+          "ms": 254.2,
+          "peak_tree_rss_mib": 61.9,
+          "processes": 3,
+          "tree_rss_mib": 61.9
+        },
+        "duplicate": "duplicate row: counter"
+      },
+      {
+        "trace": [
+          "read=1 audit=1",
+          "invalid rows rejected, pending=42 read=2 audit=2",
+          "seed=2 read=3 audit=3",
+          "restart seed=2 read=3 audit=1"
+        ],
+        "start_and_read": {
+          "ms": 246.4,
+          "peak_tree_rss_mib": 62.1,
+          "processes": 3,
+          "tree_rss_mib": 62.1
+        },
+        "rejection": "rows must be an array",
+        "edit_and_read": {
+          "ms": 252.3,
+          "peak_tree_rss_mib": 90.8,
+          "processes": 4,
+          "tree_rss_mib": 90.8
+        },
+        "restart": {
+          "ms": 254.2,
+          "peak_tree_rss_mib": 62.3,
+          "processes": 3,
+          "tree_rss_mib": 62.3
+        },
+        "duplicate": "duplicate row: counter"
+      }
+    ]
+  }
+}

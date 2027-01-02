@@ -345,9 +345,9 @@ export class Host {
     this.ffi.fastEmit(this.handle, event, payload)
   }
 
-  registerService(service: string, handler: FastServiceHandler): void {
+  registerService(service: string, handler: FastServiceHandler, methods?: readonly string[]): void {
     const prev = this.serviceTokens.get(service)
-    const token = this.ffi.fastServiceRegister(this.handle, service, handler)
+    const token = this.ffi.fastServiceRegister(this.handle, service, handler, methods)
     this.serviceTokens.set(service, token)
     if (prev !== undefined) this.ffi.releaseServiceToken(prev)
   }

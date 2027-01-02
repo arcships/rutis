@@ -75,6 +75,7 @@ const FFI_SYMBOLS = {
   rutis_fast_off: { args: [FFIType.u64, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
   rutis_fast_bail_into: { args: [FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.usize, FFIType.ptr, FFIType.usize, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   rutis_fast_emit: { args: [FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.usize, FFIType.ptr], returns: FFIType.i32 },
+  rutis_fast_service_register_methods: { args: [FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   rutis_fast_service_register: { args: [FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   rutis_fast_service_unregister: { args: [FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   rutis_fast_service_call_into: { args: [FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.usize, FFIType.ptr, FFIType.usize, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -110,17 +111,20 @@ export class RutisFFI {
     this.allocPtr = (this.lib.symbols.rutis_bytes_alloc_into as unknown as { ptr: number }).ptr
     this.freePtr = (this.lib.symbols.rutis_bytes_free_ptr as unknown as { ptr: number }).ptr
 
-    this.shim = cc({
-      source: fileURLToPath(new URL('./ffi_shim.c', import.meta.url)),
-      symbols: {
+    const shimSymbols = {
         rutis_bun_shim_init: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.void },
         rutis_bun_bytes_alloc_copy: { args: [FFIType.ptr, FFIType.ptr, FFIType.usize, FFIType.ptr], returns: FFIType.void },
         rutis_bun_bytes_free: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.void },
         rutis_bun_free_mem: { args: [FFIType.ptr], returns: FFIType.void },
         rutis_bun_event_trampoline_ptr: { args: [], returns: FFIType.ptr },
         rutis_bun_service_trampoline_ptr: { args: [], returns: FFIType.ptr },
-      },
-    })
+    } as const
+    // Bun's Windows C compiler may have no development headers installed.
+    // The packaged shim also keeps the OS thread check in native code.
+    const nativeShim = join(dirname(this.libraryPath), 'rutis_bun_ffi.dll')
+    this.shim = process.platform === 'win32' && existsSync(nativeShim)
+      ? dlopen(nativeShim, shimSymbols)
+      : cc({ source: fileURLToPath(new URL('./ffi_shim.c', import.meta.url)), symbols: shimSymbols })
 
     this.syncEventCb = new JSCallback(
       (payloadPtr: number, payloadLen: bigint, tokenPtr: number, outBytesPtr: number) => {
@@ -354,12 +358,15 @@ export class RutisFFI {
     }
   }
 
-  fastServiceRegister(host: bigint, service: string, handler: FastServiceHandler): number {
+  fastServiceRegister(host: bigint, service: string, handler: FastServiceHandler, methods?: readonly string[]): number {
     const token = this.nextToken++
     this.serviceHandlers.set(token, handler)
     const svcBuf = cstr(service)
     const errSlot = new BigUint64Array(1)
-    const rc = this.lib.symbols.rutis_fast_service_register(host, ptr(svcBuf), this.serviceTrampolinePtr, token, ptr(errSlot))
+    const methodNames = methods?.length ? cstr(JSON.stringify(methods)) : null
+    const rc = methodNames
+      ? this.lib.symbols.rutis_fast_service_register_methods(host, ptr(svcBuf), ptr(methodNames), this.serviceTrampolinePtr, token, ptr(errSlot))
+      : this.lib.symbols.rutis_fast_service_register(host, ptr(svcBuf), this.serviceTrampolinePtr, token, ptr(errSlot))
     if (rc !== 0) {
       this.serviceHandlers.delete(token)
       throw this.takeError(errSlot)

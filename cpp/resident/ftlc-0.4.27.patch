@@ -1,0 +1,450 @@
+diff --git a/src/arch/x64/codegen.cpp b/src/arch/x64/codegen.cpp
+index 500ab51..10aff49 100644
+--- a/src/arch/x64/codegen.cpp
++++ b/src/arch/x64/codegen.cpp
+@@ -2803,7 +2803,8 @@
+     static constexpr i32 sym_placeholder = INT32_MAX;
+     bool is_sym_imm(Inst* v) const {
+-        return (v->op == Op::GlobalAddr || v->op == Op::StrAddr) && skip_[v->id] == Fold::Remat && !(has_tls_ && is_tls_addr(v));
++        // In-memory modules can be mapped above 4 GiB. Keep literals RIP-relative.
++        return v->op == Op::GlobalAddr && skip_[v->id] == Fold::Remat && !(has_tls_ && is_tls_addr(v));
+     }
+     void sym_imm_reloc(Inst* v, i64 addend = 0) {
+         bool local = v->op == Op::GlobalAddr && v->imm < 0;
+         out_.abs.push_back({u32(a_.here() - 4), i32(local ? -1 - v->imm : v->imm), addend,
+@@ -8844,6 +8845,23 @@ void Executable::write(const char* path) {
+     img.a.code.reserve(code);
+     prefault(img.a.code.data() + img.a.code.size(), img.a.code.capacity() - img.a.code.size());
+     img.link.relocs.reserve(relocs);
++#if defined(FTL_OS_WINDOWS)
++    {
++        struct DropCode {
++            Module& mod;
++            ~DropCode() {
++                for (Function* f : mod.funcs) {
++                    delete static_cast<FuncCode*>(f->code);
++                    f->code = nullptr;
++                }
++            }
++        } drop{m};
++        append_rutis_module(img, m);
++        rutis_links = img.link.relocs.size();
++        rutis_text.assign(img.a.code.data(), img.a.code.data() + img.a.code.size());
++        return;
++    }
++#endif
+     emit_start(img, m, opts_.stack_protector != 0);
+     img.link.debug = opts_.debug, img.link.input = opts_.input, img.link.cxx = opts_.cxx;
+     img.link.symbols = opts_.symbols;
+diff --git a/src/arch/x64/win64.h b/src/arch/x64/win64.h
+index 8283c74..8dafebc 100644
+--- a/src/arch/x64/win64.h
++++ b/src/arch/x64/win64.h
+@@ -140,6 +140,77 @@ void host_entries(const Module& m, FuncCode& out, bool avx) {
+     }
+ }
+ 
++// An entry is a pure transform over four signed 32-bit slots.
++// Walk direct calls only. Never bring in EXE startup, TLS attachment or the CRT.
++void append_rutis_module(Image& img, IR::Module& m) {
++    if (m.host_exports.size() != 1 || m.host_exports[0].second != "rutis_entry")
++        fatal("rutis: export exactly one function named rutis_entry");
++    auto& [entry, name] = m.host_exports[0];
++    if (entry->params.size() != 4 || entry->ret_ty != Ty::I64)
++        fatal("rutis: expected i64(i32,i32,i32,i32)");
++    for (Ty t : entry->params)
++        if (t != Ty::I32) fatal("rutis: expected i64(i32,i32,i32,i32)");
++    img.link.exports.push_back({name, u32(img.a.pos())});
++    host_callback(img.a, entry->params, entry, nullptr, nullptr, false,
++                  [&](Function* g) { img.add_call(img.a.call(), g); });
++    const usize first_pool = m.globals.size();
++    for (usize k = 0; k < img.link.relocs.size(); ++k) {
++        auto r = img.link.relocs[k];
++        if (r.kind == RelocKind::Rel32) continue;
++        if (r.kind != RelocKind::CallRel32 || !r.func)
++            fatal("rutis: only relative calls within the module are supported");
++        Function* f = r.func;
++        if (f->text_pos >= 0) continue;
++        auto binding=m.host_imports.find(f);
++        if (binding!=m.host_imports.end() && binding->second.first=="*" && binding->second.second=="rutis_module_dispatch") {
++            f->text_pos=i64(img.a.pos());
++            Span<const Ty> args(f->params.data(),f->params.size());
++            host_call(img.a,args.subspan(1),f->ret_ty,f->ret_bool);
++            continue;
++        }
++        if (f->is_runtime || f->undefined || !f->code)
++            fatal("rutis: runtime or external call to '{}'", f->name);
++        auto& body = *static_cast<FuncCode*>(f->code);
++        for (const auto& fix : body.abs)
++            if (!fix.rel || (!fix.is_string && !fix.pool) || fix.tls || fix.local || fix.code)
++                fatal("rutis: only string and numeric literals are supported as data");
++        if (!body.asm_calls.empty() || !f->fnptr_table.empty())
++            fatal("rutis: unsupported data, table or assembly reference in '{}'", f->name);
++        img.append(f, body);
++    }
++    if (img.a.pos() >= 0x7fffffff) fatal("rutis: module too large");
++    // Only compiler-created constants may enter the immutable data section.
++    for (const auto& r : img.link.relocs) {
++        if (r.kind != RelocKind::Rel32 || r.is_string) continue;
++        if (usize(r.index) < first_pool || usize(r.index) >= m.globals.size())
++            fatal("rutis: unexpected pool relocation");
++        const auto& g = m.globals[r.index];
++        if (!g.readonly || (g.align != 8 && g.align != 16) || g.data.size() != g.align)
++            fatal("rutis: invalid numeric literal");
++        while (img.a.pos() % g.align) img.a.byte(0);
++        i64 delta = i64(img.a.pos()) + r.addend - i64(r.at + 4);
++        if (!fits_i32(delta)) fatal("rutis: literal out of range");
++        img.a.patch32(r.at, u32(delta));
++        for (u8 c : g.data) img.a.byte(c);
++    }
++    rutis_literals = img.a.pos();
++    for (const auto& r : img.link.relocs) {
++        if (r.kind == RelocKind::CallRel32) {
++            img.a.patch32(r.at, u32(r.func->text_pos - i64(r.at + 4)));
++            continue;
++        }
++        if (!r.is_string && r.kind == RelocKind::Rel32) continue;
++        if (!r.is_string || r.kind != RelocKind::Rel32 || usize(r.index) >= m.strings.size())
++            fatal("rutis: unexpected data relocation");
++        const auto& literal = m.strings[r.index];
++        i64 delta = i64(img.a.pos()) + r.addend - i64(r.at + 4);
++        if (!fits_i32(delta)) fatal("rutis: literal out of range");
++        img.a.patch32(r.at, u32(delta));
++        for (char c : literal) img.a.byte(u8(c));
++        img.a.byte(0);
++    }
++}
++
+ void append_host_thunks(Image& img, IR::Module& m) {
+     UnorderedMap<String, usize> libraries;
+     auto add = [&](const String& dll) {
+diff --git a/src/backend/backend.h b/src/backend/backend.h
+index add6740..7df44aa 100644
+--- a/src/backend/backend.h
++++ b/src/backend/backend.h
+@@ -131,6 +131,9 @@ struct ImportLibrary {
+ };
+ #endif
+ inline bool windows_gui = false;
++inline StringView rutis_source;
++inline Vec<u8> rutis_text;
++inline usize rutis_links = 0, rutis_literals = 0;
+ 
+ struct LinkImage {
+     u8* code = nullptr;
+diff --git a/src/driver/main.cpp b/src/driver/main.cpp
+index c9bc8b4..3a2b09a 100644
+--- a/src/driver/main.cpp
++++ b/src/driver/main.cpp
+@@ -2917,7 +2917,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
+         parse_setup.main_lines = &main_lines;
+         parse_setup.foreign_lines = &foreign_main_lines;
+     } else {
+-        src = units ? (*units)[0].src : read_source(opt.input);
++        src = String(Backend::rutis_source);
+         Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
+         if (warn_requested(Warn::Include)) main_text = src, hygiene = true;
+         code_flags(opt);
+@@ -2980,7 +2980,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
+     LexResult lx;
+     PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
+     sel.all |= every_header;
+-    auto [img, img_size] = library_image();
++    auto img = Ftl::lib_image; auto img_size = Ftl::lib_image_size;
+     const char* lib_from = Ftl::debug_env().libimage ? "image (FTLC_LIBIMAGE)" : "image (embedded)";
+     LibraryLoad load;
+     bool from_image = load_library_image(img, img_size, cxx, opt.strict_std, sel.headers, sel.all, lx, load,
+@@ -3283,7 +3283,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
+ #if defined(FTL_ARCH_X64)
+         exe.copies = true;
+ #endif
+-        memo.init();
++        // The embedded target does not open a runtime memo directory.
+         Backend::func_memo = &memo;
+         bool pack = Backend::func_code_cache && opt.opt_level > 0;
+         exe.memo_on = memo.image || !memo.record.empty() || !memo.disk.empty() || pack;
+@@ -3353,6 +3353,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
+     String exe_bytes;
+     if (cache_session) Ftl::output_copy = &exe_bytes;
+     exe.write(opt.output.c_str());
++    return 0; // In-memory target: no driver outputs.
+     Ftl::output_copy = nullptr;
+     if (cache_session) cache_session->wrote('x', opt.output, std::move(exe_bytes));
+     {
+@@ -4016,7 +4017,7 @@ extern "C" __attribute__((noinline)) void __ftl_cpu_gate(const long* sp) {
+ extern "C" long __ftl_chunks_all;
+ extern "C" __attribute__((weak)) long __ftl_vec_floor;
+ #endif
+-int main(int argc, char** argv) {
++int unused_ftlc_cli(int argc, char** argv) {
+ #if defined(__ftl_windows__)
+     static Vec<char*> words;
+     for (int i = 0; i < argc; ++i) {
+diff --git a/src/front/ast.h b/src/front/ast.h
+index fe92448..72e1bdb 100644
+--- a/src/front/ast.h
++++ b/src/front/ast.h
+@@ -550,7 +550,7 @@ struct Expr {
+     const Vec<Expr*>& args() const { return has_args(kind) && list ? *list : no_exprs; }
+     const Vec<Expr*>& cargs() const { return args(); }
+     void set_args(Vec<Expr*>&& v) {
+-        list = new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>(std::move(v));
++        list = arena().make<Vec<Expr*>>(std::move(v));
+     }
+     Expr* third() const { return kind == ExprKind::Cond ? c : nullptr; }
+     Stmt* body_stmt() const { return kind == ExprKind::StmtExpr ? stmt : nullptr; }
+diff --git a/src/front/libimage.cpp b/src/front/libimage.cpp
+index 45ad417..845071a 100644
+--- a/src/front/libimage.cpp
++++ b/src/front/libimage.cpp
+@@ -2014,7 +2014,7 @@ bool load_library_image(
+     LexResult& lx, LibraryLoad& load, bool trusted
+ ) {
+     if (!data || size < 16 || std::memcmp(data, magic, 8) != 0) return false;
+-    if (interner().size() != 0) return false;
++    // Reuse symbol ids across sessions with the same embedded image.
+     Reader r{static_cast<const u8*>(data) + 8, static_cast<const u8*>(data) + size};
+     if (r.read_u64() != source_hash()) return false;
+     u32 first_ident = r.read_u32();
+@@ -2141,7 +2141,7 @@ bool load_library_image(
+     }
+     load.strings_seen = lx.strings.size();
+     auto chars = [](const u8* p) { return reinterpret_cast<const char*>(p); };
+-    interner().set_base(blob, chars(starts), chars(slots), nsym, nslots);
++    if (interner().size() == 0) interner().set_base(blob, chars(starts), chars(slots), nsym, nslots);
+     set_first_non_keyword_sym(first_ident);
+     support_at = sup_at, support_end = r.end, support_nsym = nsym;
+     return true;
+diff --git a/src/front/parser.cpp b/src/front/parser.cpp
+index 211f4d4..ede64d1 100644
+--- a/src/front/parser.cpp
++++ b/src/front/parser.cpp
+@@ -92,9 +92,7 @@ Program Parser::run() {
+         if (auto it = find(prog_.globals, g); it != prog_.globals.end())
+             prog_.globals.erase(it), prog_.globals.push_back(g);
+     if (diag_errors()) diag_finish();
+-    prog_.roots.push_back(rt(HookId::rt_exit));
+-    if (!target_start_hook.empty() && runtime_func(target_start_hook))
+-        prog_.roots.push_back(rt(target_start_hook));
++    // A freestanding entry has no process startup or exit hooks.
+     if (profiling)
+         for (const char* f : {"__ftl_prof_write", "__ftl_prof_thread", "__ftl_prof_thread_exit"})
+             prog_.roots.push_back(rt(f));
+diff --git a/src/front/sema_consteval.cpp b/src/front/sema_consteval.cpp
+--- a/src/front/sema_consteval.cpp
++++ b/src/front/sema_consteval.cpp
+@@ -2162,7 +2162,8 @@ bool Parser::int_binop(Expr* e, i64* out) {
+     i64 a = e->a->ival, b = e->b->ival;
+     if (e->kind == ExprKind::Div && b == -1 && a == INT64_MIN && !e->ty->is_unsigned() && !cxx() && !c_constexpr_init_)
+         return *out = a, true;
+-    if (!fold_ev_) fold_ev_ = new ConstEval{this};
++    // A parser lives for one compilation, not for the life of the host.
++    if (!fold_ev_) fold_ev_ = arena().make<ConstEval>(ConstEval{this});
+     ConstEval& ev = *fold_ev_;
+     ev.ok = true;
+     Override sv(ce_wrap_, false);
+diff --git a/src/front/types.cpp b/src/front/types.cpp
+index 7a2bf5a..18478d2 100644
+--- a/src/front/types.cpp
++++ b/src/front/types.cpp
+@@ -20,14 +20,14 @@ void release_ast() {
+     for (auto [m, n] : ast_arena.chunks) release_arena_chunk(m, n);
+     ast_arena = AstArena{};
+ }
+-Vec<Expr*>* Expr::copy_list(const Vec<Expr*>& v) { return new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>(v); }
++Vec<Expr*>* Expr::copy_list(const Vec<Expr*>& v) { return arena().make<Vec<Expr*>>(v); }
+ Vec<Expr*>& Expr::args_slow() {
+     if (!has_args(kind)) return no_args();
+-    return *(list = new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>());
++    return *(list = arena().make<Vec<Expr*>>());
+ }
+ Vec<Stmt*>& Stmt::list_slow() {
+     if (!has_list(kind)) return no_list();
+-    return *(items = new (ast_alloc(sizeof(Vec<Stmt*>), alignof(Vec<Stmt*>))) Vec<Stmt*>());
++    return *(items = arena().make<Vec<Stmt*>>());
+ }
+ bool Type::empty_class() const {
+     if (!is_struct() || sd->polymorphic || sd->is_union || !sd->vbases.empty() || sd->lib_base || sd->is_closure)
+diff --git a/src/ir/cfg.cpp b/src/ir/cfg.cpp
+index bd7a486..689fc83 100644
+--- a/src/ir/cfg.cpp
++++ b/src/ir/cfg.cpp
+@@ -395,25 +395,7 @@ void number_dominators(Function& f) {
+ thread_local BodyFreeLists body_free_lists;
+ 
+ void release_body(Function& f) {
+-    BodyFreeLists& fl = body_free_lists;
+-    for (Block* b : f.blocks) {
+-        for (Inst* i : b->insts) {
+-            i->ops.release();
+-#ifdef FTLC_ASAN_ARENA
+-            std::free(i);
+-#else
+-            *reinterpret_cast<Inst**>(i) = fl.insts;
+-            fl.insts = i;
+-#endif
+-        }
+-        b->~Block();
+-#ifdef FTLC_ASAN_ARENA
+-        std::free(b);
+-#else
+-        *reinterpret_cast<Block**>(b) = fl.blocks;
+-        fl.blocks = b;
+-#endif
+-    }
++    // Session teardown reclaims all IR, including nodes pruned by optimization.
+     Vec<Block*>().swap(f.blocks);
+ }
+ 
+diff --git a/src/ir/ir.h b/src/ir/ir.h
+index 87d4987..7e3c96d 100644
+--- a/src/ir/ir.h
++++ b/src/ir/ir.h
+@@ -511,11 +511,7 @@ struct Function {
+     Vec<DebugVar> debug_vars;
+ 
+     Inst* new_inst(Op op, Ty ty) {
+-        BodyFreeLists& fl = body_free_lists;
+-        void* p = fl.insts;
+-        if (p) fl.insts = *static_cast<Inst**>(p);
+-        else p = arena().alloc(sizeof(Inst), alignof(Inst));
+-        Inst* i = new (p) Inst;
++        Inst* i = arena().make<Inst>();
+         i->op = op;
+         i->ty = ty;
+         i->id = next_id++;
+@@ -523,18 +519,14 @@ struct Function {
+         return i;
+     }
+     [[gnu::always_inline]] Inst* new_lowered_inst(Op op, Ty ty) {
+-        Inst* i = new (arena().alloc(sizeof(Inst), alignof(Inst))) Inst;
++        Inst* i = arena().make<Inst>();
+         i->op = op;
+         i->ty = ty;
+         i->id = next_id++;
+         return i;
+     }
+     Block* new_block() {
+-        BodyFreeLists& fl = body_free_lists;
+-        void* p = fl.blocks;
+-        if (p) fl.blocks = *static_cast<Block**>(p);
+-        else p = arena().alloc(sizeof(Block), alignof(Block));
+-        Block* b = new (p) Block();
++        Block* b = arena().make<Block>();
+         b->fn = this;
+         b->id = i32(blocks.size());
+         blocks.push_back(b);
+diff --git a/src/ir/lower.cpp b/src/ir/lower.cpp
+index 84dfdb1..785a1c6 100644
+--- a/src/ir/lower.cpp
++++ b/src/ir/lower.cpp
+@@ -743,7 +743,7 @@ class Lowerer {
+         std::unique_lock<Mutex> lock(sh_.mu);
+         if (auto* n = static_cast<const LowerShared::Node*>(slot.load(std::memory_order_relaxed))) {
+             lock.unlock();
+-            std::destroy_at(irf);
++            // Session teardown owns even a discarded IR function.
+             refs_.nodes.push_back(n->index);
+             return n->irf;
+         }
+diff --git a/src/support/common.h b/src/support/common.h
+index cd6d480..b2e3ffc 100644
+--- a/src/support/common.h
++++ b/src/support/common.h
+@@ -100,7 +100,7 @@ struct FnAttr {
+ #if defined(FTL_CHECKED) || defined(__SANITIZE_ADDRESS__) || defined(FTLC_POISON_FREE)
+ inline constexpr bool skip_teardown = false;
+ #else
+-inline constexpr bool skip_teardown = true;
++inline constexpr bool skip_teardown = false;
+ #endif
+ 
+ inline constexpr usize arena_chunk_size = usize{2} << 20;
+@@ -121,6 +121,7 @@ class Arena {
+             usize chunk = size + align > chunk_size ? size + align : chunk_size;
+             cur_ = reinterpret_cast<usize>(chunk == chunk_size ? new_arena_chunk() : std::malloc(chunk));
+             end_ = cur_ + chunk;
++            chunks_.push_back({reinterpret_cast<void*>(cur_), chunk});
+             p = (cur_ + align - 1) & ~(align - 1);
+         }
+         cur_ = p + size;
+@@ -128,10 +129,28 @@ class Arena {
+     }
+     template <class T, class... A>
+     T* make(A&&... args) {
+-        return new (alloc(sizeof(T), alignof(T))) T(std::forward<A>(args)...);
++        T* obj = new (alloc(sizeof(T), alignof(T))) T(std::forward<A>(args)...);
++        if constexpr (!std::is_trivially_destructible_v<T>)
++            owned_.push_back({obj, [](void* p){ std::destroy_at(static_cast<T*>(p)); }});
++        return obj;
+     }
+ 
+    private:
++    struct Cleanup {void* ptr; void (*destroy)(void*);};
++    Vec<Cleanup> owned_;
++    Vec<Pair<void*,usize>> chunks_;
++public:
++    void clear_session() {
++        while (!owned_.empty()) {
++            auto cleanup = owned_.back();
++            owned_.pop_back();
++            cleanup.destroy(cleanup.ptr);
++        }
++        for (auto [p,n] : chunks_) release_arena_chunk(p,n);
++        chunks_.clear();
++        cur_ = end_ = 0;
++    }
++private:
+     static constexpr usize chunk_size = arena_chunk_size;
+     usize cur_ = 0, end_ = 0;
+ };
+@@ -378,7 +397,8 @@ class Interner {
+         return v;
+     }
+     [[gnu::noinline]] u32 add(StringView s, u64 h) {
+-        char* copy = static_cast<char*>(arena().alloc(s.size() + 1, 1));
++        static Arena permanent_names;
++        char* copy = static_cast<char*>(permanent_names.alloc(s.size() + 1, 1));
+         std::memcpy(copy, s.data(), s.size());
+         copy[s.size()] = 0;
+         u32 id = u32(names_.size());
+diff --git a/src/support/diag.cpp b/src/support/diag.cpp
+index c3572a4..3bac168 100644
+--- a/src/support/diag.cpp
++++ b/src/support/diag.cpp
+@@ -554,7 +554,7 @@ void diag_entity(DiagEntity::Kind k, const void* handle, SrcLoc at) {
+ }
+ void diag_entity_name(StringView name, SrcLoc at) {
+     if (soft_depth > 0) return;
+-    char* c = static_cast<char*>(std::malloc(name.size() + 1));
++    char* c = static_cast<char*>(arena().alloc(name.size() + 1, 1));
+     std::memcpy(c, name.data(), name.size());
+     c[name.size()] = 0;
+     diag_entity(DiagEntity::Name, c, at);
+@@ -653,7 +653,7 @@ void diag_summary() {
+ void diag_finish() {
+     diag_summary();
+     diag_fix_finish();
+-    std::exit(diag_state().errors ? 1 : 0);
++    throw std::runtime_error("compile-error");
+ }
+ 
+ static void error_text(SrcLoc loc, const Message& m) {
+diff --git a/src/support/support.cpp b/src/support/support.cpp
+index 9887ee8..03d1014 100644
+--- a/src/support/support.cpp
++++ b/src/support/support.cpp
+@@ -92,6 +92,13 @@ void release_arena_chunk(void* m, usize size) {
+ }
+ 
+ void* new_arena_chunk() {
++#if defined(__ftl_windows__)
++    // Each session region must be independently releasable by the host.
++    void* one = mmap(nullptr, arena_chunk_size, PROT_READ | PROT_WRITE,
++                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (one == MAP_FAILED) throw std::bad_alloc();
++    return one;
++#endif
+     if (prefetching) {
+         ChunkPrefetch& c = chunk_prefetch();
+         void* m = nullptr;

@@ -1,0 +1,19 @@
+{
+  "format":1,
+  "runtimes":{
+    "pypkg":{"modules":{
+      "py":{"root":".","module":"views","batch":true},
+      "frompy":{"root":".","module":"views"}
+    }},
+    "jspkg":{"modules":{
+      "js":{"root":".","module":"./views.cjs","batch":true},
+      "fromjs":{"root":".","module":"./views.cjs"}
+    }}
+  },
+  "rows":[
+    {"id":"py","name":"pypkg:py"},
+    {"id":"js","name":"jspkg:js"},
+    {"id":"frompy","name":"pypkg:frompy","inject":["js"]},
+    {"id":"fromjs","name":"jspkg:fromjs","inject":["py"]}
+  ]
+}

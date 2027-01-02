@@ -183,9 +183,10 @@ test('the errors this runtime makes have their code, data and text (#677)', () =
 // alone, as written (#677).
 test('a thrown value at import is shown alone (#677)', async () => {
   const { cannotLoad } = await import('../src/errors.ts')
+  const { join } = await import('node:path')
   const error = cannotLoad('need 5 words', '/work/m/str.mjs', '/work')
-  assert.deepEqual([error.name, error.message], ['LoadError', 'cannot load m/str.mjs: "need 5 words"'])
-  assert.equal(cannotLoad({ code: 3 }, '/work/m/obj.mjs', '/work').message, 'cannot load m/obj.mjs: {code: 3}')
+  assert.deepEqual([error.name, error.message], ['LoadError', 'cannot load ' + join('m', 'str.mjs') + ': "need 5 words"'])
+  assert.equal(cannotLoad({ code: 3 }, '/work/m/obj.mjs', '/work').message, 'cannot load ' + join('m', 'obj.mjs') + ': {code: 3}')
 })
 
 // guarantee: loader/unhandled-errors, sdk/error-texts

@@ -1,11 +1,12 @@
-//go:build cgo && (darwin || linux)
+//go:build cgo && (darwin || linux || (windows && rutis_cpp))
 
 package host
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/../../../crates/rutis-ffi/include
-#cgo darwin LDFLAGS: -L${SRCDIR}/../../../target/release -lrutis_ffi -Wl,-rpath,${SRCDIR}/../../../target/release
-#cgo linux LDFLAGS: -L${SRCDIR}/../../../target/release -lrutis_ffi -Wl,-rpath,${SRCDIR}/../../../target/release
+#cgo !rutis_cpp CFLAGS: -I${SRCDIR}/../../../crates/rutis-ffi/include
+#cgo rutis_cpp LDFLAGS: -lrutis_ffi
+#cgo darwin,!rutis_cpp LDFLAGS: -L${SRCDIR}/../../../target/release -lrutis_ffi -Wl,-rpath,${SRCDIR}/../../../target/release
+#cgo linux,!rutis_cpp LDFLAGS: -L${SRCDIR}/../../../target/release -lrutis_ffi -Wl,-rpath,${SRCDIR}/../../../target/release
 #include <stdlib.h>
 #include <stdint.h>
 #include "rutis_ffi.h"

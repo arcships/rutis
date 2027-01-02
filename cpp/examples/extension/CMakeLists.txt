@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22)
+project(extend_rutis LANGUAGES CXX)
+find_package(rutis CONFIG REQUIRED)
+add_executable(extended main.cpp)
+target_link_libraries(extended PRIVATE rutis::rutis)
+enable_testing()
+add_test(NAME installed-extension COMMAND extended "${CMAKE_CURRENT_SOURCE_DIR}/rutis.json")

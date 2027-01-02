@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-pthread_t g_js_thread;
+rutis_thread_id g_js_thread;
 
 typedef struct StreamBox {
     RutisStream *ptr;
@@ -344,8 +344,8 @@ static napi_value fn_drop(napi_env env, napi_callback_info info) {
     return NULL;
 }
 
-napi_value napi_register_module_v1(napi_env env, napi_value exports) {
-    g_js_thread = pthread_self();
+NAPI_MODULE_INIT() {
+    g_js_thread = rutis_current_thread();
     const napi_property_descriptor props[] = {
         {"abiVersion", NULL, fn_abi_version, NULL, NULL, NULL, napi_default, NULL},
         {"manifestJson", NULL, fn_manifest_json, NULL, NULL, NULL, napi_default, NULL},

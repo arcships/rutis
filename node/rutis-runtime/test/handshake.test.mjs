@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { localChild } from './local.mjs'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
 import { Process } from '../src/client.mjs'
@@ -14,10 +15,10 @@ const runner = fileURLToPath(new URL('../src/runner.mjs', import.meta.url))
 const conformance = fileURLToPath(new URL('./fixtures/conformance-events.mjs', import.meta.url))
 
 // A local channel greets as `--id`, declaring `runtime`: an inherited
-// socket (`fd:3`, as rutis starts a runtime: no `--peer`, rutis greets as
+// socket (`fd:3` on Unix, local pipe on Windows, no `--peer`, rutis greets as
 // `main`) and a socket path (the fake host's, with `--peer host`).
 test('a local channel greets as its --id', async () => {
-  const child = spawn(process.execPath, [runner, 'fd:3', '--id', 'weather', conformance], { stdio: ['ignore', 'ignore', 'pipe', 'pipe'] })
+  const [child, socket] = await localChild(runner, ['--id', 'weather', conformance])
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })
   const exited = new Promise(resolve => child.once('exit', resolve))
@@ -27,7 +28,7 @@ test('a local channel greets as its --id', async () => {
     dispatch: () => undefined,
     endpoint: { local: 'main', expected: 'weather' },
   })
-  const channel = frame(child.stdio[3], {
+  const channel = frame(socket, {
     message: text => session.receive(decode(text)),
     closed: () => session.close(new Error('the runtime disconnected')),
   })

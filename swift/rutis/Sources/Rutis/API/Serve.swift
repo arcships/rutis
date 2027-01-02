@@ -196,12 +196,21 @@ extension Rutis {
     }
 
     static var platform: String {
-        #if arch(arm64)
-        return "macos/arm64"
-        #elseif arch(x86_64)
-        return "macos/amd64"
+        #if os(Windows)
+        let platform = "windows"
+        #elseif os(macOS)
+        let platform = "macos"
+        #elseif os(Linux)
+        let platform = "linux"
         #else
-        return "macos/unknown"
+        let platform = "unknown"
+        #endif
+        #if arch(arm64)
+        return platform + "/arm64"
+        #elseif arch(x86_64)
+        return platform + "/amd64"
+        #else
+        return platform + "/unknown"
         #endif
     }
 

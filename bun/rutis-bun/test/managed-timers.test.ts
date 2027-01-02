@@ -1,3 +1,4 @@
+// guarantee: sdk/managed-timers
 // Managed timers (`ctx.timeout`, `ctx.interval`) in the Bun runtime (#1325,
 // docs/design-managed-timers-2026-11-20.en.md).
 import { expect, test } from 'bun:test'

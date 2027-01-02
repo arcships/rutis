@@ -1,0 +1,509 @@
+name: C++ host acceptance
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - CMakeLists.txt
+      - cpp/**
+      - python/rutis/**
+      - node/rutis*/**
+      - bun/rutis-bun/**
+      - go/rutis/**
+      - kotlin/rutis/**
+      - swift/rutis/**
+      - Package.swift
+      - crates/rutis-ffi/include/**
+      - crates/rutis-ops/manifest.json
+      - crates/rutis-bridge/src/runtime/testing/**
+      - docs/guarantees*.md
+      - docs/guarantees.json
+      - docs/design-cpp-transition-*.md
+      - tools/check-guarantees.mjs
+      - crates/rutis-loader/tests/fixtures/**
+      - crates/rutis-host/tests/config/test_command.rs
+      - tests/fixtures/persisted/**
+      - specs/**
+      - .github/workflows/cpp.yml
+
+concurrency:
+  group: cpp-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  protocols:
+    name: TLC (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [call-lifecycle, cross-runtime-sync, event-close, event-mode-catalog, events, managed-timers, peer-rows, remote-lease, row-lifecycle]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Run all configurations and retain counterexample traces
+        run: |
+          curl -fsSL --retry 4 -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          python -B cpp/verification/protocols.py tla2tools.jar target/tla --group "${{ matrix.group }}" --workers 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tla-${{ matrix.group }}
+          path: target/tla/tla-${{ matrix.group }}/
+          if-no-files-found: error
+
+  verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Check protocol coverage, Lean headers and C++ transaction models
+        run: |
+          curl -fsSL --retry 4 -o lean.tar.zst https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst
+          curl -fsSL --retry 4 -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  lean.tar.zst" | sha256sum -c -
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tla2tools.jar" | sha256sum -c -
+          tar --zstd -xf lean.tar.zst
+          python -B cpp/tests/protocol_gate_test.py
+          python -B cpp/verification/check.py --lean "$PWD/lean-4.19.0-linux/bin/lean" tla2tools.jar --report native/native.json --negative
+          c++ -std=c++20 -Wall -Werror cpp/verification/handles.cpp -o handles
+          ./handles
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tla-native
+          path: native/
+          if-no-files-found: error
+      - name: Run native host lifecycle and FTLC module tests under ASan and UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          python -B cpp/ftlc/build.py target/ftlc-native
+          cmake -S . -B target/sanitized -DRUTIS_FTLC_DIR="$PWD/target/ftlc-native" \
+            -DCMAKE_CXX_FLAGS="-O0 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build target/sanitized --parallel 2 --target rutis-host rutis-lifetime rutis-tests rutis-subtrees rutis-protocols rutis-channels rutis-promises rutis-architecture
+          ctest --test-dir target/sanitized --output-on-failure --no-tests=error -R '^(core|lifetime|subtrees|source-modules|protocols|channels|promises|architecture)$'
+
+  distribution:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        abi: [gnu, musl]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: bash cpp/distribution/linux.sh "${{ matrix.abi }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unix-${{ matrix.os }}-${{ matrix.abi }}
+          path: target/${{ matrix.abi }}/evidence/
+          if-no-files-found: error
+
+  dim-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: arcships/dim
+          ref: f6ea5e1414ecf4941f20fdfa0c94aaed5b912035
+          path: target/dim
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: dim-cache
+        with:
+          path: target/downstream/transport_flow
+          key: dim-linux-release-v1-${{ hashFiles('target/dim/Cargo.lock','target/dim/rust-toolchain.toml','cpp/tests/dim/switch.rs','cpp/tests/dim/build.py') }}
+      - name: Compile the pinned App Server and its transport tests
+        if: steps.dim-cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          python3 -B cpp/tests/dim/build.py target/dim target/downstream/transport_flow
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dim-test-runner
+          path: target/downstream/transport_flow
+          if-no-files-found: error
+          retention-days: 2
+
+  dim:
+    needs: [distribution, dim-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: arcships/dim
+          ref: f6ea5e1414ecf4941f20fdfa0c94aaed5b912035
+          path: target/dim
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dim-test-runner
+          path: target/downstream
+      - uses: actions/download-artifact@v4
+        with:
+          name: unix-ubuntu-24.04-gnu
+          path: target/unix
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: target/dim/.node-version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: target/dim/runtime/native-sharing/go.mod
+          cache-dependency-path: target/dim/runtime/native-sharing/go.sum
+      - run: bash cpp/tests/dim/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dim-switch
+          path: target/downstream/dim.json
+          if-no-files-found: error
+
+  boundaries:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - example: core
+            opts: -DRUTIS_BUILD_HOST=OFF
+          - example: extension
+            opts: -DRUTIS_NODES=OFF -DRUTIS_RUST_NATIVE=OFF -DRUTIS_SOURCE_MODULES=OFF -DRUTIS_INSTALL_TOOLS=OFF -DRUTIS_GO=OFF -DRUTIS_NODE=OFF -DRUTIS_BUN=OFF -DRUTIS_SWIFT=OFF -DRUTIS_RUST=OFF -DRUTIS_PYTHON=OFF
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S cpp -B build -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON ${{ matrix.opts }}
+      - run: cmake --build build --parallel 3
+      - run: ctest --test-dir build --output-on-failure --no-tests=error
+      - run: cmake --install build --prefix "$PWD/sdk"
+      - run: cmake -S cpp/examples/${{ matrix.example }} -B consumer -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DCMAKE_PREFIX_PATH="$PWD/sdk"
+      - run: cmake --build consumer
+      - run: ctest --test-dir consumer --output-on-failure --no-tests=error
+
+  embedded:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-openssl
+      - name: Test stock CPython and libnode with real packages
+        run: ./cpp/embedded/verify.ps1 -Toolchain "${{ runner.temp }}/msys64/ucrt64" -Backing
+
+  ftlc:
+    name: FTLC clean build and SDK (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Verify the host, project editor and unpacked SDK
+        run: python -B cpp/reproduce_ftlc.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ftlc-verification
+          path: |
+            target/ftlc-repro/build.log
+            target/ftlc-repro/report.json
+            target/ftlc-repro/*.zip.sha256
+
+  cpp:
+    timeout-minutes: 125
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04","ubuntu-24.04-arm","windows-2025","macos-15-intel","macos-15"]' || '["ubuntu-24.04","windows-2025","macos-15-intel","macos-15"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - name: Select the MSVC linker for Cargo even under Git Bash
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $linker = (Resolve-Path (Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/link.exe')).Path
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build pinned native FTLC module compiler
+        run: python -B cpp/ftlc/build.py target/ftlc-native
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-go@v5
+        with:
+          # Delve 1.28 requires Go >=1.26. Keep the SDK minimum on Unix.
+          go-version: ${{ runner.os == 'Windows' && '1.27.4' || '1.24.x' }}
+          cache-dependency-path: go/rutis/go.sum
+      - run: python -m pip install "websockets>=15,<17" "psutil>=6,<8" "pyyaml>=6,<7"
+      - run: npm ci --prefix node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+      - run: npm ci --prefix node/rutis --ignore-scripts --no-audit --no-fund
+      - name: Enable the real Delve breakpoint regression
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          go install github.com/go-delve/delve/cmd/dlv@v1.28.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Verify the bilingual guarantee register, including negative tests
+        run: node tools/check-guarantees.mjs --counts --self-test
+      - name: Configure the candidate, including the Node client on macOS
+        if: runner.os == 'macOS'
+        run: |
+          headers="$(node -p 'require("node:path").resolve(process.execPath, "../../include/node")')"
+          test -f "$headers/node_api.h"
+          sh cpp/distribution/tls.sh "$RUNNER_TEMP/rutis-tls"
+          cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON "-DRUTIS_FTLC_DIR=${{ github.workspace }}/target/ftlc-native" -DRUTIS_NODE_HEADERS="$headers" -DRUTIS_BUNDLED_OPENSSL="$RUNNER_TEMP/rutis-tls"
+      - if: runner.os != 'macOS'
+        run: cmake -S . -B target/cpp -DCMAKE_BUILD_TYPE=Release -DRUTIS_FFI=ON "-DRUTIS_FTLC_DIR=${{ github.workspace }}/target/ftlc-native"
+      - run: cmake --build target/cpp --config Release --parallel 3
+      - run: cmake --install target/cpp --config Release --prefix target/rutis-cpp
+      - name: Verify system-only macOS dependencies and archive the C ABI
+        if: runner.os == 'macOS'
+        run: python -B cpp/distribution_audit.py target/rutis-cpp macos target/cpp-evidence "$GITHUB_SHA"
+      - name: Install locked Node dependencies for the staged bindings and rollback drill
+        if: matrix.os == 'macos-15' || (github.event_name == 'workflow_dispatch' && runner.os == 'Windows')
+        run: npm ci --prefix target/rutis-cpp/share/rutis/bindings/node/rutis-runtime --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Verify the installed developer guide transcripts
+        shell: bash
+        run: |
+          sdk=target/rutis-cpp
+          case "$RUNNER_OS" in
+            Windows) exe=.exe; lib=bin/rutis_ffi.dll ;;
+            macOS) exe=""; lib=lib/librutis_ffi.dylib ;;
+            Linux) exe=""; lib=lib/librutis_ffi.so ;;
+          esac
+          python -B cpp/tests/transcripts.py "$sdk/bin/rutis-host$exe" --sdk "$sdk" --ffi "$sdk/$lib"
+      - name: Record tests, executed assertions and platform-specific differences
+        run: python -B cpp/acceptance.py target/cpp --tier full --all --out target/cpp-evidence
+      - name: Check mixed Rust modes, ABI rejection and native image retirement
+        run: python -B cpp/tests/rust_mixed.py - --tool target/rutis-cpp/tools/rutis.py
+      - uses: actions/setup-java@v4
+        if: matrix.os == 'macos-15'
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: kotlin/rutis/**/*.gradle.kts
+      - name: Build Swift and Kotlin conformance runtimes
+        if: matrix.os == 'macos-15'
+        run: |
+          swift build --product RutisConformance -j 3
+          echo "RUTIS_SWIFT_EXE=$(swift build --show-bin-path)/RutisConformance" >> "$GITHUB_ENV"
+          cd kotlin/rutis
+          ./gradlew --no-daemon --quiet :rutis-conformance:fatJar
+          echo "RUTIS_KOTLIN_JAR=$PWD/rutis-conformance/build/libs/rutis-conformance-all.jar" >> "$GITHUB_ENV"
+      - name: Exercise installed application bindings, SDK events and device transports
+        if: matrix.os == 'macos-15'
+        run: |
+          export RUTIS_SWIFT_EVENTS="$(python -c 'import json,os; print(json.dumps([os.environ["RUTIS_SWIFT_EXE"]]))')"
+          export RUTIS_KOTLIN_EVENTS="$(python -c 'import json,os; print(json.dumps(["java","-jar",os.environ["RUTIS_KOTLIN_JAR"]]))')"
+          host=target/rutis-cpp/bin/rutis-host
+          tool=target/rutis-cpp/tools/rutis.py
+          python -B cpp/ffi/tests/matrix.py target/rutis-cpp --kotlin-cache target/kotlin-deps --fetch-kotlin --report target/cpp-evidence/bindings.json
+          python -B cpp/ffi/tests/device.py target/rutis-cpp/lib/librutis_ffi.dylib
+          python -B cpp/tests/discovery.py "$host" --swift "$RUTIS_SWIFT_EXE"
+          python -B cpp/tests/providers.py "$host" cpp --swift "$RUTIS_SWIFT_EXE" --evidence target/cpp-evidence/events-providers.json
+          python -B cpp/tests/restart.py "$host" --swift "$RUTIS_SWIFT_EXE"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            RUTIS_TEST_TIME_SCALE=2 python -B cpp/tests/event_grid.py target/cpp/cpp/rutis-event-world target/cpp/cpp/rutis-host target/cpp-evidence/grid --jobs 2
+          else
+            for pair in "swift python" "python swift" "kotlin python" "python kotlin" "swift kotlin" "kotlin swift"; do
+              read -r left right <<< "$pair"
+              python -B cpp/tests/event_matrix.py target/cpp/cpp/rutis-event-world "$left" "$right" --peer "$host" --evidence "target/cpp-evidence/events-$left-$right.json"
+            done
+          fi
+          export RUTIS_SWIFT_SCRATCH="$PWD/target/author-swift"
+          python -B cpp/tests/binary_dev.py - swift --tool "$tool"
+          python -B cpp/tests/language_packages.py - swift --tool "$tool"
+      - name: Check the generated interfaces with both language checkers
+        shell: bash
+        run: |
+          npm install --prefix target/typecheck --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.3 pyright@1.1.407
+          export PATH="$PWD/target/typecheck/node_modules/.bin:$PATH"
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          python -B cpp/tests/contract_types.py "target/rutis-cpp/bin/rutis-host$suffix" --checkers
+      - name: Check released SDKs and Cordis import
+        shell: bash
+        run: |
+          python -B cpp/tests/historical_go.py target/rutis-cpp/bin/rutis-host
+          python -B cpp/tests/patches.py target/rutis-cpp/bin/rutis-host --cordis
+      - name: Verify installed source plugin host
+        shell: bash
+        run: |
+          export RUTIS_PYTHON_PATH="$(python -c 'from pathlib import Path; print(Path("python/rutis").resolve())')"
+          target/rutis-cpp/bin/rutis-host invoke welcome.read '[]' target/rutis-cpp/examples/modules/rutis.json
+      - name: Exercise installed developer tools
+        run: |
+          python -B target/rutis-cpp/tools/rutis.py new target/cart
+          python -B target/rutis-cpp/tools/rutis.py -C target/cart plugin counter
+          python -B target/rutis-cpp/tools/rutis.py -C target/cart test
+      - name: Exercise ecosystem packages from the installed SDK
+        shell: bash
+        run: |
+          mkdir -p target/eco
+          npm pack semver@7.7.3 --ignore-scripts --pack-destination target/eco
+          python -m pip download --no-deps --only-binary=:all: -d target/eco humanize==4.14.0
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          python -B cpp/tests/ecosystem.py "target/rutis-cpp/bin/rutis-host$suffix" --tool target/rutis-cpp/tools/rutis.py --assets target/eco
+          python -B cpp/tests/language_packages.py - node bun go --tool target/rutis-cpp/tools/rutis.py
+      - name: Test the standalone Rust process SDK
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path cpp/rust-sdk/Cargo.toml --target-dir target/rust-plugin-sdk
+          cargo build --locked --example rustlab --example weather --manifest-path cpp/rust-sdk/Cargo.toml --target-dir target/rust-plugin-sdk
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          python -B cpp/tests/rust_profile.py "target/rutis-cpp/bin/rutis-host$suffix" "target/rust-plugin-sdk/debug/examples/rustlab$suffix"
+          python -B cpp/tests/providers.py "target/rutis-cpp/bin/rutis-host$suffix" cpp node bun go --rust "target/rust-plugin-sdk/debug/examples/weather$suffix" --evidence target/providers.json
+          python -B cpp/tests/restart.py "target/rutis-cpp/bin/rutis-host$suffix" --rust "target/rust-plugin-sdk/debug/examples/weather$suffix"
+      - name: Relocate the installed package and exercise it without Cargo
+        shell: bash
+        run: |
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          python -B cpp/tests/consumer.py target/rutis-cpp --node-deps node/rutis-runtime/node_modules --rust "target/rust-plugin-sdk/debug/examples/weather$suffix" --report target/cpp-evidence/consumer.json
+      - name: Pack and verify offline archive, pip and npm channels
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          cmake --install target/cpp --config Release --component Runtime --prefix target/runtime
+          python -m pip wheel --no-deps --wheel-dir target/cpp-evidence/wheels ./python/rutis
+          python -B cpp/tests/runtime_channels.py target/runtime target/cpp-evidence/packages --wheels target/cpp-evidence/wheels --report target/cpp-evidence/channels.json
+      - name: Exercise the locked legacy project and rollback
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          set -eo pipefail
+          ref=$(python -c 'import json,pathlib;print(json.loads(pathlib.Path("docs/guarantees.json").read_bytes())["baseline"])')
+          mkdir target/legacy
+          git archive "$ref" | tar -xf - -C target/legacy
+          cargo build --locked --manifest-path target/legacy/Cargo.toml -p rutis-host --target-dir target/legacy-out
+          python -B cpp/tests/cutover.py target/rutis-cpp/bin/rutis-host.exe --legacy target/legacy-out/debug/rutis-host.exe --rust target/rust-plugin-sdk/debug/examples/weather.exe --assets target/eco --report target/cpp-evidence/cutover.json
+      - name: Repeatedly retire nested instances
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          python -B cpp/tests/session_soak.py "target/rutis-cpp/bin/rutis-host$suffix" 1000 --report target/cpp-evidence/soak.json
+      - name: Build as a Rust author and deploy without a Rust toolchain
+        run: python -B cpp/tests/rust_workflow.py - --tool target/rutis-cpp/tools/rutis.py
+      - name: Reload native Rust in the host and migrate state without Rust tools
+        run: python -B cpp/tests/rust_native_workflow.py - --tool target/rutis-cpp/tools/rutis.py
+      - name: Build and run an independent extension against the installed package
+        run: |
+          cmake -S target/rutis-cpp/examples/extension -B target/extension -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${{ github.workspace }}/target/rutis-cpp"
+          cmake --build target/extension --config Release
+          ctest --test-dir target/extension -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cpp-evidence-${{ matrix.os }}
+          path: |
+            target/cpp-evidence/
+            target/providers.json
+          if-no-files-found: warn
+
+  review:
+    if: always() && github.event_name == 'workflow_dispatch'
+    needs: [cpp, boundaries, embedded, ftlc, distribution, dim, verification, protocols]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require module and protocol checks
+        run: |
+          test "${{ needs.verification.result }}" = success
+          test "${{ needs.protocols.result }}" = success
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tla-*
+          path: review
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cpp-evidence-*
+          path: review
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: unix-*
+          path: review
+      - uses: actions/download-artifact@v4
+        with:
+          name: dim-switch
+          path: review/dim-switch
+      - name: Report switch blockers without changing a release channel
+        shell: bash
+        run: |
+          shopt -s nullglob
+          python -B cpp/release_check.py review/*/cpp-evidence --delivery review --report switch-review.json || test -s switch-review.json
+          python -c 'import json; d=json.load(open("switch-review.json")); print("## C++ candidate review"); print("\n".join("- "+b for b in d["blockers"]) or "Ready for release review")' >> "$GITHUB_STEP_SUMMARY"
+      - name: Require complete matching release evidence on all five platforms
+        run: |
+          python - <<'PY'
+          import json
+          with open("switch-review.json") as stream:
+              report = json.load(stream)
+          if report["evidence_errors"]:
+              raise SystemExit("\n".join(report["evidence_errors"]))
+          print("Verified", ", ".join(sorted(report["platforms"])))
+          print("TLC", report["protocols"]["counts"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cpp-switch-review
+          path: switch-review.json

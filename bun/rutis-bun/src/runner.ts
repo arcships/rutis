@@ -57,7 +57,7 @@ function reserved(name: unknown): asserts name is string {
 // plugin-values: a plugin definition this runtime handed over comes back to
 // be described (`plugins.read`) and loaded as a row's entry
 // (docs/design-plugin-values-2026-10-25.md §5).
-export const FEATURES = ['rows.v2', 'hosts', 'leaf', 'scopes', 'rows.announce', 'plugin-values']
+export const FEATURES = ['rows.v2', 'hosts', 'leaf', 'scopes', 'rows.announce', 'plugin-values', 'rows.default-scope']
 
 // How long an unloading row's listeners are waited for: RUTIS_SHUTDOWN_TIMEOUT
 // seconds, 10 by default; in ms (protocol §7.1).
@@ -196,7 +196,7 @@ interface Row {
   // reach the other rows).
   unloaded?: boolean
 }
-const idIn = (row: Row, name: string) => scopedId(name, row.isolate.get(name))
+const idIn = (row: Row, name: string) => scopedId(name, row.isolate.get(name) ?? row.isolate.get(''))
 
 interface Slot { row: string, methods: Set<string>, object: unknown, handle: string | null, generation: number, announced?: boolean }
 // A service a row of this process provides. `unloading`: its row is
@@ -624,7 +624,7 @@ export class Runtime {
     // host published these before it heard that the row loaded, so they are
     // here at once; its `rutis/service` events cross the session afterwards
     // (#1030).
-    if (this.#rows.get(key) === row) followRow(String(this.#bus.rowId(key)), () => [...new Set(row.provided.map(serviceName))].sort())
+    if (this.#rows.get(key) === row) followRow(key, String(this.#bus.rowId(key)), () => [...new Set(row.provided.map(serviceName))].sort())
     return null
   }
 
@@ -633,7 +633,7 @@ export class Runtime {
     if (!row) return null
     this.#rows.delete(key)
     const rowId = this.#bus.rowId(key)
-    if (typeof rowId === 'string') forgetRow(rowId)
+    if (typeof rowId === 'string') forgetRow(key, rowId)
     // Its listeners are off the bus at once (protocol §7.1). The row itself
     // is still loaded for its unload stack: an emission its cleanups make
     // reaches the other rows until it ends.

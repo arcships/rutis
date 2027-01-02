@@ -133,10 +133,14 @@ public final class Ping: @unchecked Sendable {
     /// This process and the one macOS holds responsible for its access to
     /// protected data (TCC): the runtime answers for itself.
     public func responsible() -> [Int] {
+        #if os(macOS)
         typealias ResponsibleFor = @convention(c) (pid_t) -> pid_t
         let all = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
         guard let symbol = dlsym(all, "responsibility_get_pid_responsible_for_pid") else { return [Int(getpid()), -1] }
         return [Int(getpid()), Int(unsafeBitCast(symbol, to: ResponsibleFor.self)(getpid()))]
+        #else
+        return [Int(ProcessInfo.processInfo.processIdentifier), -1]
+        #endif
     }
 }
 
