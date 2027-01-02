@@ -112,12 +112,51 @@ void exercise(const fs::path& dir) {
         else host.close_instance("a");
         auto current=stable(host);
         if (current!=baseline) throw std::runtime_error("subtree residue: "+current.dump()+" expected "+baseline.dump());
-        require(alive==1 && host.status().at("rows").at("b/source")==sibling,"sibling reset or owner retained");
+        require(host.status().at("rows").at("b/source")==sibling,"sibling reset");
+        require(alive==1,"subtree owner retained at round "+std::to_string(i));
     }
     host.close_instance("b");
     host.shutdown();
     require(alive==0 && host.status().at("instances").empty() && evaluations>=1000,"final release");
     std::cout<<"PASS subtrees rounds=1000 live=0 active_sibling_baseline="<<baseline.dump()<<'\n';
+}
+// A custom executor may keep copies of finished callables for accounting.
+// The owner must release the generation even while these copies still exist.
+struct RecordingExecutor final : Executor {
+    std::vector<Cleanup> history;
+    std::vector<std::thread> workers;
+    void submit(Cleanup fn) override {
+        history.push_back(fn);
+        workers.emplace_back(std::move(fn));
+    }
+    void join() {
+        for (auto& thread : workers) if (thread.joinable()) thread.join();
+    }
+    ~RecordingExecutor() override {join();}
+};
+void completed_tasks() {
+    auto executor=std::make_shared<RecordingExecutor>();
+    Core core(executor);
+    std::weak_ptr<int> published;
+    std::atomic_int cleanups{0};
+    Plugin parent{"parent","1",{},[&](Context ctx,const Json&) {
+        auto value=std::make_shared<int>(7);
+        published=value;
+        ctx.provide("title",{{{"get","sync"}},[value](auto&,auto&){return *value;}});
+    }};
+    Plugin child{"child","1",{"title"},[&](Context ctx,const Json&) {
+        ctx.effect([ctx,&cleanups]{
+            if (ctx.call("title","get")==7) ++cleanups;
+        });
+    }};
+    core.reconcile_transactional({parent,child});
+    require(!published.expired(),"provider released before retirement");
+    core.reconcile_transactional({});
+    while (core.pending()) core.poll();
+    executor->join();
+    require(cleanups==1 && !executor->history.empty(),"dependent lost its provider during cleanup");
+    require(published.expired(),"completed executor callback retained retired service");
+    std::cout<<"PASS completed executor copies release the retired service\n";
 }
 void dynamic_instances() {
     RuntimeRegistry registry;
@@ -206,6 +245,7 @@ void failed_cleanup() {
 int main(int argc,char** argv) {
     try {
         if (argc!=2) return 2;
+        completed_tasks();
         dynamic_instances();
         failed_cleanup();
         exercise(argv[1]);

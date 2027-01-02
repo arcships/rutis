@@ -172,42 +172,47 @@ struct Core::Impl {
     using Clock = std::chrono::steady_clock;
     using Millis = std::chrono::milliseconds;
 
+    // Executors may retain a copy of the submitted callable after it returns.
+    // All copies share one ticket. Drain the ticket before publishing idle,
+    // so no completed worker wrapper can keep a service or its image alive.
+    struct RunningJob {
+        Instance owner;
+        Life::Job job;
+    };
     void run(const Instance& life) {
         if (life->busy || life->jobs.empty()) return;
-        auto task=std::make_shared<Life::Job>(std::move(life->jobs.front()));
+        auto task=std::make_shared<RunningJob>(RunningJob{life,std::move(life->jobs.front())});
         life->jobs.pop_front();
         life->busy=true;
         ++active;
-        auto execute=[life,task]() mutable {
-            CallScope reset(nullptr);
-            auto& job=*task;
-            std::exception_ptr error;
-            try { job.work(); } catch (...) { error=std::current_exception(); }
-            job.work={};
-            if (!life->mailbox->post([life,finish=std::move(job.finish),error] {
-                auto& core=*life->core;
+        auto complete_job=[task](std::exception_ptr error) {
+            task->job.work={};
+            auto box=task->owner->mailbox;
+            if (!box->post([task,error=std::move(error)] {
+                auto current=std::move(task->owner);
+                auto job=std::move(task->job);
+                task->job={};
+                auto& core=*current->core;
                 --core.active;
-                life->busy=false;
-                finish(error);
-                core.run(life);
-                core.try_cleanup(life);
-            })) life->abandon();
+                current->busy=false;
+                job.finish(error);
+                core.run(current);
+                core.try_cleanup(current);
+            })) {
+                auto abandoned=std::move(task->owner);
+                task->job={};
+                abandoned->abandon();
+            }
         };
-        auto executor=task->executor ? task->executor : workers;
+        auto execute=[task,complete_job] {
+            CallScope reset(nullptr);
+            std::exception_ptr error;
+            try { task->job.work(); } catch (...) { error=std::current_exception(); }
+            complete_job(std::move(error));
+        };
+        auto executor=task->job.executor ? task->job.executor : workers;
         try { executor->submit(std::move(execute)); }
-        catch (...) {
-            // A rejecting executor has not acquired the job. Complete it
-            // through the owner mailbox just like a worker-side exception.
-            auto error=std::current_exception();
-            mailbox->post([life,task,error]{
-                auto& core=*life->core;
-                --core.active;
-                life->busy=false;
-                task->finish(error);
-                core.run(life);
-                core.try_cleanup(life);
-            });
-        }
+        catch (...) { complete_job(std::current_exception()); }
     }
     void enqueue(const Instance& life,Cleanup work,std::function<void(std::exception_ptr)> finish,
                  std::shared_ptr<Executor> executor={}) {

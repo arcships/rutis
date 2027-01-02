@@ -59,8 +59,8 @@ jobs:
           python -B cpp/ftlc/build.py target/ftlc-native
           cmake -S . -B target/sanitized -DRUTIS_FTLC_DIR="$PWD/target/ftlc-native" \
             -DCMAKE_CXX_FLAGS="-O0 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer"
-          cmake --build target/sanitized --parallel 2 --target rutis-host rutis-lifetime rutis-tests
-          ctest --test-dir target/sanitized --output-on-failure --no-tests=error -R '^(core|lifetime|source-modules)$'
+          cmake --build target/sanitized --parallel 2 --target rutis-host rutis-lifetime rutis-tests rutis-subtrees
+          ctest --test-dir target/sanitized --output-on-failure --no-tests=error -R '^(core|lifetime|subtrees|source-modules)$'
 
   distribution:
     runs-on: ${{ matrix.os }}
